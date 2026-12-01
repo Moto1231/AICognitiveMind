@@ -739,6 +739,52 @@ class StewardAgentTests(unittest.IsolatedAsyncioTestCase):
                     [("user_message: Atlas uses SurrealDB",)],
                 )
 
+    async def test_review_repairs_invalid_evidence_source_once_and_revalidates(self):
+        invalid = self.learning()
+        invalid["memories"].append(self.learning(
+            content="Atlas uses SurrealDB.",
+            support=[{"source": "research", "quote": "Atlas uses SurrealDB"}],
+        )["memories"][0])
+
+        for corrected in (False, True):
+            with self.subTest(corrected=corrected):
+                service, journal, memory = await self.service(None)
+                records = await self.configured_steward_pool(service, count=2)
+                calls = []
+                before = await journal.read()
+
+                def handle(request, calls=calls, corrected=corrected):
+                    calls.append((request.url.host, json.loads(request.content)))
+                    decision = self.learning() if corrected and len(calls) == 2 else invalid
+                    return httpx.Response(200, json={
+                        "choices": [{"message": native_message(decision)}],
+                    })
+
+                async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+                    service._steward_runtime = TaskModelDispatcher(records, client=client)
+                    if corrected:
+                        completed = await service.complete_interaction(
+                            "Atlas uses SurrealDB.", "Understood.",
+                        )
+                        self.assertEqual(completed["memory_review"]["validation_corrections"], 1)
+                    else:
+                        with self.assertRaises(TaskDispatchError):
+                            await service.complete_interaction(
+                                "Atlas uses SurrealDB.", "Understood.",
+                            )
+                expected = ["provider-0.example"] * 2
+                if not corrected:
+                    expected.append("provider-1.example")
+                    self.assertEqual(await journal.read(), before)
+                self.assertEqual([host for host, _ in calls], expected)
+                feedback = json.loads(calls[1][1]["messages"][-1]["content"])
+                self.assertIn("finish.memories.1.support.0.source", feedback["validation_error"])
+                self.assertIn("do not relabel unsupported evidence", feedback["correction"])
+                self.assertEqual(
+                    [item.grounding for item in await memory.read()],
+                    [("user_message: Atlas uses SurrealDB",)] if corrected else [],
+                )
+
     async def test_review_validation_failure_then_rate_limit_reaches_next_valid_provider(self):
         service, journal, memory = await self.service(None)
         records = await self.configured_steward_pool(service)

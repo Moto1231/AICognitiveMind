@@ -439,11 +439,23 @@ class ModelMemorySteward(MemoryStewardTool):
                         elif validate_finish is not None:
                             validate_finish(step)
                     except (ValidationError, StewardProtocolError) as exc:
+                        invalid_evidence_source = False
                         if isinstance(exc, ValidationError):
+                            errors = exc.errors(include_input=False, include_url=False)
+                            invalid_evidence_source = any(
+                                error["type"] == "literal_error"
+                                and len(location := error["loc"]) == 6
+                                and location[:2] == ("finish", "memories")
+                                and isinstance(location[2], int)
+                                and location[3] == "support"
+                                and isinstance(location[4], int)
+                                and location[5] == "source"
+                                for error in errors
+                            )
                             detail = "; ".join(
                                 f"{'.'.join(map(str, error['loc'])) or 'response'}: "
                                 f"{error['msg']}"
-                                for error in exc.errors(include_input=False, include_url=False)[:5]
+                                for error in errors[:5]
                             )[:1000]
                         else:
                             detail = str(exc)
@@ -454,6 +466,7 @@ class ModelMemorySteward(MemoryStewardTool):
                             missing_query = True
                         can_correct_review = phase == "review" and not review_repair_used and (
                             singleton_review
+                            or invalid_evidence_source
                             or isinstance(exc, (InvalidSourceReference, InvalidReviewGrounding))
                         )
                         if can_correct_review:
@@ -478,6 +491,11 @@ class ModelMemorySteward(MemoryStewardTool):
                                     "Return one corrected recall action. Supply a searchable query "
                                     "for a targeted memory or journal search."
                                     if can_correct_recall else
+                                    "Return one corrected Save decision. Each support source must "
+                                    "be user_message, current_evidence, or response_text. Choose "
+                                    "the actual admissible source and quote exact text from it; "
+                                    "do not relabel unsupported evidence."
+                                    if can_correct_review and invalid_evidence_source else
                                     "Return one corrected Save decision. Use only record references "
                                     "returned by search; omit optional references not used. For each "
                                     "memory, quote exact text from the named source. If the cited "
