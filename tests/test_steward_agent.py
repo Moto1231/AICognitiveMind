@@ -693,7 +693,7 @@ class StewardAgentTests(unittest.IsolatedAsyncioTestCase):
                         "Atlas uses SurrealDB.", "Atlas uses SurrealDB.",
                     )
                 targeted_repair = bool(review.get("references")) or any(
-                    support["source"] == "current_evidence"
+                    support["source"] in {"user_message", "current_evidence"} and support["quote"] == "Never supplied"
                     for item in review["memories"] for support in item["support"]
                 )
                 self.assertEqual(
@@ -709,6 +709,7 @@ class StewardAgentTests(unittest.IsolatedAsyncioTestCase):
     async def test_review_repairs_bad_reference_or_evidence_before_fallback(self):
         invalid_reviews = (
             {**self.learning(), "references": ["missing_record"]},
+            self.learning(support=[{"source": "user_message", "quote": "Atlas uses Surreal DB"}]),
             self.learning(support=[{"source": "current_evidence", "quote": "Atlas uses SurrealDB"}]),
         )
         for invalid in invalid_reviews:
@@ -742,7 +743,7 @@ class StewardAgentTests(unittest.IsolatedAsyncioTestCase):
         service, journal, memory = await self.service(None)
         records = await self.configured_steward_pool(service)
         calls = []
-        invalid = self.learning(support=[{"source": "user_message", "quote": "Never supplied"}])
+        invalid = self.learning(support=[{"source": "response_text", "quote": "Never supplied"}])
 
         def handle(request):
             calls.append(request.url.host)
@@ -785,7 +786,9 @@ class StewardAgentTests(unittest.IsolatedAsyncioTestCase):
             service._steward_runtime = TaskModelDispatcher(records, client=client)
             with self.assertRaises(TaskDispatchError):
                 await service.complete_interaction("Atlas uses SurrealDB.", "Understood.")
-        self.assertEqual(calls, ["provider-0.example", "provider-1.example", "provider-2.example"])
+        self.assertEqual(calls, [
+            "provider-0.example", "provider-0.example", "provider-1.example", "provider-2.example",
+        ])
         self.assertEqual(await memory.read(), [])
         self.assertEqual(await journal.read(), before)
         self.assertEqual(await service._mind.load(), original)
@@ -795,7 +798,7 @@ class StewardAgentTests(unittest.IsolatedAsyncioTestCase):
         records = await self.configured_steward_pool(service)
         calls = []
         backup_steps = iter([SEARCH, self.learning()])
-        invalid = self.learning(support=[{"source": "user_message", "quote": "Never supplied"}])
+        invalid = self.learning(support=[{"source": "response_text", "quote": "Never supplied"}])
 
         def handle(request):
             calls.append(request.url.host)
@@ -816,7 +819,7 @@ class StewardAgentTests(unittest.IsolatedAsyncioTestCase):
         service, _, memory = await self.service(None)
         records = await self.configured_steward_pool(service)
         calls = []
-        invalid = self.learning(support=[{"source": "user_message", "quote": "Never supplied"}])
+        invalid = self.learning(support=[{"source": "response_text", "quote": "Never supplied"}])
 
         def handle(request):
             calls.append(request.url.host)
@@ -839,7 +842,7 @@ class StewardAgentTests(unittest.IsolatedAsyncioTestCase):
                 service, journal, memory = await self.service(None)
                 records = await self.configured_steward_pool(service, count=6)
                 calls = []
-                invalid = self.learning(support=[{"source": "user_message", "quote": "Never supplied"}])
+                invalid = self.learning(support=[{"source": "response_text", "quote": "Never supplied"}])
 
                 def handle(request):
                     calls.append(request.url.host)
@@ -892,7 +895,7 @@ class StewardAgentTests(unittest.IsolatedAsyncioTestCase):
             memory_class=MemoryClass.SEMANTIC, content="Atlas uses SurrealDB.",
             grounding=("Earlier project decision",),
         ), recorded_by=CognitiveActor.CONSCIOUS_MEMORY_STEWARD)
-        invalid = self.learning(support=[{"source": "user_message", "quote": "Never supplied"}])
+        invalid = self.learning(support=[{"source": "response_text", "quote": "Never supplied"}])
         steps = iter([SEARCH, SEARCH, invalid, SEARCH, SEARCH,
                       {**self.learning(), "references": ["record_1"]}])
         calls, bodies = [], []
@@ -965,7 +968,7 @@ class StewardAgentTests(unittest.IsolatedAsyncioTestCase):
                     "Atlas uses SurrealDB.", "Understood.", idempotency_key="exhausted-review",
                 )
             sleep.assert_not_awaited()
-        self.assertEqual(calls, [f"provider-{index}.example" for index in range(6)])
+        self.assertEqual(calls, [f"provider-{index}.example" for index in range(6)] + ["provider-5.example"])
         self.assertEqual(completed["status"], "interaction_committed")
         self.assertEqual(completed["memory_review"]["outcome"], "unavailable")
         self.assertEqual(
@@ -1195,7 +1198,7 @@ class StewardAgentTests(unittest.IsolatedAsyncioTestCase):
         service, _, memory = await self.service(None)
         records = await self.configured_steward_pool(service)
         calls = []
-        invalid = self.learning(support=[{"source": "user_message", "quote": "Never supplied"}])
+        invalid = self.learning(support=[{"source": "response_text", "quote": "Never supplied"}])
 
         def handle(request):
             calls.append(request.url.host)
@@ -1218,7 +1221,7 @@ class StewardAgentTests(unittest.IsolatedAsyncioTestCase):
         service, _, memory = await self.service(None)
         records = await self.configured_steward_pool(service)
         calls = []
-        invalid = self.learning(support=[{"source": "user_message", "quote": "Never supplied"}])
+        invalid = self.learning(support=[{"source": "response_text", "quote": "Never supplied"}])
 
         def handle(request):
             calls.append(request.url.host)

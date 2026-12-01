@@ -734,7 +734,8 @@ class ModelMemorySteward(MemoryStewardTool):
                     support.quote in text for text in sources[support.source]
                 ):
                     problem = (
-                        InvalidReviewGrounding if support.source == "current_evidence"
+                        InvalidReviewGrounding
+                        if support.source in {"user_message", "current_evidence"}
                         else StewardProtocolError
                     )
                     raise problem(
