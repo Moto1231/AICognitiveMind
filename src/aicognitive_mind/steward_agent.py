@@ -9,7 +9,7 @@ from importlib.resources import files
 from typing import Annotated, Any, Literal
 from urllib.parse import unquote
 
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, field_validator
 
 from aicognitive_mind.domain import DurableMemory, JournalEntry, JournalKind, MemoryClass
 from aicognitive_mind.memory_steward import MemoryStewardTool, ProposeMemoryCall, _tokens
@@ -141,6 +141,15 @@ class ReviewFinish(Step):
     evidence_indices: tuple[int, ...] = Field(default=(), max_length=24)
     transition_indices: tuple[int, ...] = Field(default=(), max_length=12)
     reframe_indices: tuple[int, ...] = Field(default=(), max_length=12)
+
+    @field_validator("reason", mode="before")
+    @classmethod
+    def bound_review_reason(cls, value: Any) -> Any:
+        # The explanation is diagnostic metadata, not evidence for a memory.
+        # Keep it bounded without discarding the rest of an otherwise valid review.
+        if isinstance(value, str) and len(value) > 500:
+            return value[:500]
+        return value
 
 
 RECALL_STEPS = TypeAdapter(Annotated[Search | RecallFinish, Field(discriminator="action")])

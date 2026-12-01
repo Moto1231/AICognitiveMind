@@ -528,6 +528,21 @@ class StewardAgentTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(await journal.read(), before)
                 self.assertEqual(await service._mind.load(), original)
 
+    async def test_overlong_review_reason_does_not_discard_grounded_memory(self):
+        reason = "Grounded project decision. " * 30
+        decision = {**self.learning(), "reason": reason}
+        model = ScriptedModel(decision, decision)
+        service, journal, memory = await self.service(model)
+
+        completed = await service.complete_interaction("Atlas uses SurrealDB.", "Understood.")
+
+        self.assertEqual(len(model.calls), 1)
+        self.assertEqual(completed["memory_review"]["outcome"], "reviewed")
+        self.assertEqual(completed["memory_review"]["reason"], reason[:500])
+        self.assertTrue(completed["memory_decisions"][0]["accepted"])
+        self.assertEqual([item.content for item in await memory.read()], ["Atlas uses SurrealDB."])
+        self.assertEqual(len([e for e in await journal.read() if e.kind == "interaction"]), 1)
+
     async def test_review_schema_feedback_corrects_class_without_losing_independent_learning(self):
         valid = self.learning()
         model = ScriptedModel(self.learning(memory_class="unknown"), valid)
@@ -628,6 +643,24 @@ class StewardAgentTests(unittest.IsolatedAsyncioTestCase):
             for item in await assignments.list()
         ])
         return records
+
+    async def test_overlong_native_review_reason_does_not_trigger_fallback(self):
+        decision = {**self.learning(), "reason": "x" * 501}
+        service, _, memory = await self.service(None)
+        records = await self.configured_steward_pool(service, count=2)
+        calls = []
+
+        def handle(request):
+            calls.append(request.url.host)
+            return httpx.Response(200, json={"choices": [{"message": native_message(decision)}]})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+            service._steward_runtime = TaskModelDispatcher(records, client=client)
+            completed = await service.complete_interaction("Atlas uses SurrealDB.", "Understood.")
+
+        self.assertEqual(calls, ["provider-0.example"])
+        self.assertEqual(completed["memory_review"]["reason"], "x" * 500)
+        self.assertEqual([item.content for item in await memory.read()], ["Atlas uses SurrealDB."])
 
     async def test_rejected_review_advances_provider_and_commits_only_grounded_learning(self):
         rejected = [
