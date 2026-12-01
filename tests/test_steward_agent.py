@@ -692,13 +692,51 @@ class StewardAgentTests(unittest.IsolatedAsyncioTestCase):
                     completed = await service.complete_interaction(
                         "Atlas uses SurrealDB.", "Atlas uses SurrealDB.",
                     )
-                self.assertEqual(calls, ["provider-0.example", "provider-1.example"])
+                targeted_repair = bool(review.get("references")) or any(
+                    support["source"] == "current_evidence"
+                    for item in review["memories"] for support in item["support"]
+                )
+                self.assertEqual(
+                    calls, ["provider-0.example"] * (1 + targeted_repair) + ["provider-1.example"]
+                )
                 self.assertEqual(completed["status"], "interaction_committed")
                 learned = await memory.read()
                 self.assertEqual(len(learned), 1)
                 self.assertEqual(learned[0].memory_class, MemoryClass.SEMANTIC)
                 self.assertEqual(learned[0].grounding, ("user_message: Atlas uses SurrealDB",))
                 self.assertEqual(len([e for e in await journal.read() if e.kind == "interaction"]), 1)
+
+    async def test_review_repairs_bad_reference_or_evidence_before_fallback(self):
+        invalid_reviews = (
+            {**self.learning(), "references": ["missing_record"]},
+            self.learning(support=[{"source": "current_evidence", "quote": "Atlas uses SurrealDB"}]),
+        )
+        for invalid in invalid_reviews:
+            with self.subTest(invalid=invalid):
+                service, _, memory = await self.service(None)
+                records = await self.configured_steward_pool(service, count=2)
+                calls = []
+
+                def handle(request):
+                    calls.append((request.url.host, json.loads(request.content)))
+                    decision = invalid if len(calls) == 1 else self.learning()
+                    return httpx.Response(200, json={
+                        "choices": [{"message": native_message(decision)}],
+                    })
+
+                async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+                    service._steward_runtime = TaskModelDispatcher(records, client=client)
+                    completed = await service.complete_interaction(
+                        "Atlas uses SurrealDB.", "Understood.",
+                    )
+                self.assertEqual([host for host, _ in calls], ["provider-0.example"] * 2)
+                feedback = json.loads(calls[1][1]["messages"][-1]["content"])
+                self.assertIn("quote exact text", feedback["correction"])
+                self.assertEqual(completed["memory_review"]["validation_corrections"], 1)
+                self.assertEqual(
+                    [item.grounding for item in await memory.read()],
+                    [("user_message: Atlas uses SurrealDB",)],
+                )
 
     async def test_review_validation_failure_then_rate_limit_reaches_next_valid_provider(self):
         service, journal, memory = await self.service(None)
