@@ -25,6 +25,14 @@ class StewardProtocolError(TaskDispatchError):
     """The Steward could not produce a grounded, valid assessment."""
 
 
+class InvalidSourceReference(StewardProtocolError):
+    """A source reference was not issued by this assessment or was repeated."""
+
+
+class InvalidReviewGrounding(StewardProtocolError):
+    """A proposed memory did not quote admissible evidence verbatim."""
+
+
 class MissingTargetedSearchQuery(StewardProtocolError):
     """A targeted search did not contain any searchable words."""
 
@@ -358,8 +366,9 @@ class ModelMemorySteward(MemoryStewardTool):
                     provider_session is None or provider_session.single_provider
                 )
                 recall_correction = phase == "recall"
+                review_repair_used = False
                 decision_limit = (
-                    candidate_count + 3 + int(singleton_review or recall_correction)
+                    candidate_count + 3 + int(phase in {"review", "recall"})
                     if finite_pool else 5
                 )
                 for decision_index in range(decision_limit):
@@ -369,11 +378,13 @@ class ModelMemorySteward(MemoryStewardTool):
                     searches_remaining = max(0, 3 - searches_completed)
                     finish_only = searches_remaining == 0
                     round_adapter = finish_adapter if finish_only else adapter
-                    review_corrections = int(singleton_review and not self._validation_corrections)
+                    review_corrections = int(singleton_review and not review_repair_used)
                     recall_corrections = int(recall_correction and not missing_query and not finish_only)
                     corrections_remaining = review_corrections + recall_corrections
                     remaining_candidates = provider_session.remaining_candidates if finite_pool else None
                     decisions_remaining = decision_limit - decision_index
+                    if phase == "review" and not singleton_review and not review_repair_used:
+                        decisions_remaining -= 1
                     if finite_pool:
                         decisions_remaining = min(
                             decisions_remaining,
@@ -441,7 +452,13 @@ class ModelMemorySteward(MemoryStewardTool):
                         can_correct_recall = bool(is_missing_query and recall_corrections)
                         if phase == "recall" and is_missing_query:
                             missing_query = True
-                        can_correct = bool(review_corrections or can_correct_recall)
+                        can_correct_review = phase == "review" and not review_repair_used and (
+                            singleton_review
+                            or isinstance(exc, (InvalidSourceReference, InvalidReviewGrounding))
+                        )
+                        if can_correct_review:
+                            review_repair_used = True
+                        can_correct = can_correct_review or can_correct_recall
                         has_fallback = False
                         if provider_session is not None and not can_correct:
                             has_fallback = provider_session.reject_response(last_rejection)
@@ -461,6 +478,14 @@ class ModelMemorySteward(MemoryStewardTool):
                                     "Return one corrected recall action. Supply a searchable query "
                                     "for a targeted memory or journal search."
                                     if can_correct_recall else
+                                    "Return one corrected Save decision. Use only record references "
+                                    "returned by search; omit optional references not used. For each "
+                                    "memory, quote exact text from the named source. If the cited "
+                                    "source is empty, use the actual admissible source. Never invent "
+                                    "a quote or save an unsupported memory."
+                                    if can_correct_review and isinstance(
+                                        exc, (InvalidSourceReference, InvalidReviewGrounding)
+                                    ) else
                                     f"Return one corrected {phase} matching the phase schema. "
                                     "Preserve supported decisions and their classifications; "
                                     "do not invent evidence or silently discard valid learning. "
@@ -570,7 +595,7 @@ class ModelMemorySteward(MemoryStewardTool):
         if len(set(references)) != len(references) or any(
             reference not in self._records for reference in references
         ):
-            raise StewardProtocolError("Memory Steward selected an unknown or repeated source.")
+            raise InvalidSourceReference("Memory Steward selected an unknown or repeated source.")
 
     def _select(self, references: tuple[str, ...], summary: str) -> None:
         self._validate_references(references)
@@ -708,7 +733,11 @@ class ModelMemorySteward(MemoryStewardTool):
                 if not support.quote.strip() or not any(
                     support.quote in text for text in sources[support.source]
                 ):
-                    raise StewardProtocolError(
+                    problem = (
+                        InvalidReviewGrounding if support.source == "current_evidence"
+                        else StewardProtocolError
+                    )
+                    raise problem(
                         f"Reviewed memory {index} ({candidate.memory_class.value}) has no "
                         f"matching {support.source} evidence quote."
                     )
