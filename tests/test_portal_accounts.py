@@ -11,8 +11,9 @@ import httpx
 
 from aicognitive_mind.accounts import AccountService
 from aicognitive_mind.config import Settings
+from aicognitive_mind.domain import CognitiveActor, DiagnosticObservation, JournalEntry, JournalKind
 from aicognitive_mind.host_runtime import RuntimeRecords
-from aicognitive_mind.persistence import create_storage
+from aicognitive_mind.persistence import create_storage, scope_storage
 from aicognitive_mind.surreal_storage import SurrealMindStore
 
 
@@ -76,6 +77,58 @@ class PortalAccountTests(unittest.IsolatedAsyncioTestCase):
         return await self.client.post("/v1/portal/login", json={
             "username": username, "password": password,
         })
+
+    async def test_steward_inspector_requires_admin_and_reads_only_the_active_account(self):
+        from aicognitive_mind.api import store_portal_session
+        import time
+
+        alpha = await self.accounts.create("trace-alpha", "synthetic-trace-alpha")
+        beta = await self.accounts.create("trace-beta", "synthetic-trace-beta")
+        trace_id = "a" * 32
+        personal = scope_storage(self.storage, alpha.mind_id)
+        entry = await personal.journal.append(JournalEntry(
+            kind=JournalKind.INTERACTION,
+            experience={"interaction_trace_id": trace_id, "memory_steward": {
+                "assessment": {"reason": "No new durable memory was needed."},
+            }},
+        ), recorded_by=CognitiveActor.CONSCIOUS_WORKSPACE)
+        for mind_id, signal in ((alpha.mind_id, "my recall"), (beta.mind_id, "other account")):
+            await scope_storage(self.storage, mind_id).diagnostics.record(DiagnosticObservation(
+                component="chatgpt_mcp", operation="interaction_trace",
+                implementation={"interaction_id": trace_id, "phase": "begin", "payload": {
+                    "request": {"host_working_context": {"summary": "not an inspector field"}},
+                    "response": {"recalled_context": {"summary": signal, "api_key": "fake-secret"},
+                                 "reasoning_contract": "not exposed"},
+                }},
+            ))
+        portal = self.deployment.portal_app
+        url = "/v1/portal/admin/journal/steward"
+        payload = {"kind": "interaction", "occurred_at": entry.occurred_at.isoformat()}
+        with patch.object(portal.state, "accounts", self.accounts, create=True), patch.object(
+            portal.state, "storage", self.storage, create=True,
+        ), patch("aicognitive_mind.api.get_settings", return_value=self.settings.model_copy(
+            update={"admin_pin": "sample-pin"},
+        )):
+            response = await self.client.post(url, json=payload)
+            self.assertEqual(response.status_code, 401)
+            for account in (beta, alpha):
+                await store_portal_session(portal, f"session-{account.username}", account.mind_id,
+                                           time.time() + 300)
+            self.client.cookies.set("axiom_portal_session", f"session-{beta.username}")
+            response = await self.client.post(url, json=payload, headers={"X-Admin-Pin": "sample-pin"})
+            self.assertEqual(response.status_code, 404)
+            self.client.cookies.set("axiom_portal_session", f"session-{alpha.username}")
+            self.assertEqual((await self.client.post(url, json=payload)).status_code, 401)
+            response = await self.client.post(url, json=payload, headers={"X-Admin-Pin": "sample-pin"})
+            self.assertEqual(response.status_code, 200, response.text)
+            data = response.json()
+            self.assertEqual(data["trace_id"], trace_id)
+            self.assertEqual(data["journal_review"]["assessment"]["reason"],
+                             "No new durable memory was needed.")
+            self.assertEqual(data["exchange"][0]["recorded"],
+                             {"recalled_context": {"summary": "my recall"}})
+            self.assertNotIn("fake-secret", response.text)
+            self.assertNotIn("other account", response.text)
 
     async def test_existing_create_account_link_and_html_form_initialize_genesis(self):
         entry = await self.client.get("/")

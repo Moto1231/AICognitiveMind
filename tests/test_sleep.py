@@ -8,7 +8,7 @@ from aicognitive_mind.domain import (
     JournalKind,
     MemoryClass,
 )
-from aicognitive_mind.sleep import SleepConsolidator
+from aicognitive_mind.sleep import SleepConsolidator, SleepJournalChanged
 from aicognitive_mind.storage import InMemoryJournalStore, InMemoryMemoryStore
 
 
@@ -113,6 +113,60 @@ class SleepConsolidatorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(written.consolidated_memories, preview.proposed_consolidations)
         self.assertEqual(len(await self.journal.read()), len(before_journal) + 1)
         self.assertEqual(len(await self.memory.read()), len(before_memory) + 1)
+
+    async def test_preview_combines_whole_history_across_250_row_pages_and_uses_cutoff(self):
+        class PaginatedJournal(InMemoryJournalStore):
+            calls = []
+
+            async def read(self):
+                raise AssertionError("Sleep must not load the whole journal")
+
+            async def query_page(self, **kwargs):
+                self.calls.append(kwargs)
+                return await super().query_page(**kwargs)
+
+        journal = PaginatedJournal()
+        cutoff = datetime(2026, 9, 28, 5, tzinfo=UTC)
+        for index in range(502):
+            signal = (
+                "crosspage crosspage" if index in {0, 250, 500}
+                else "notquite notquite" if index in {1, 251, 501}
+                else ""
+            )
+            await journal.append(
+                JournalEntry(
+                    kind=JournalKind.INTERACTION,
+                    occurred_at=cutoff + timedelta(seconds=index - 500),
+                    experience={"input": {"content": signal}},
+                ),
+                recorded_by=CognitiveActor.CONSCIOUS_WORKSPACE,
+            )
+        before = await InMemoryJournalStore.read(journal)
+        report = await SleepConsolidator(journal=journal, memory=self.memory).sleep(
+            started_at=cutoff, preview=True,
+        )
+        self.assertEqual(report.journal_entries_reviewed, 501)
+        self.assertEqual(report.recurring_journal_signals, ("crosspage",))
+        self.assertEqual([call["offset"] for call in journal.calls], [0, 250, 500])
+        self.assertTrue(all(
+            call["limit"] == 250 and call["occurred_to"] == cutoff
+            for call in journal.calls
+        ))
+        self.assertEqual(await InMemoryJournalStore.read(journal), before)
+        self.assertEqual(await self.memory.read(), [])
+
+    async def test_sleep_fails_before_any_write_when_backdated_append_changes_paging(self):
+        from unittest.mock import AsyncMock, patch
+
+        cutoff = datetime(2026, 9, 28, 5, tzinfo=UTC)
+        row = JournalEntry(kind=JournalKind.INTERACTION, occurred_at=cutoff, experience={})
+        with patch.object(self.journal, "query_page", new=AsyncMock(side_effect=[
+            ([row] * 250, 251), ([row] * 2, 252),
+        ])):
+            with self.assertRaisesRegex(SleepJournalChanged, "Journal changed"):
+                await self.sleep.sleep(started_at=cutoff)
+        self.assertEqual(await self.journal.read(), [])
+        self.assertEqual(await self.memory.read(), [])
 
     async def test_repeated_sleep_is_idempotent_for_pattern_memory(self) -> None:
         for content in ("First project fact.", "Second project fact."):

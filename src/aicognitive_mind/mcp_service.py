@@ -498,6 +498,7 @@ class CognitiveMcpService:
                                 **({"context": input_context} if input_context else {}),
                             },
                             "interaction_speaker": interaction_speaker(host_working_context),
+                            **({"interaction_trace_id": idempotency_key} if idempotency_key else {}),
                             "current_state_snapshot": observed_state(state_context),
                             "memory_steward": {
                                 "status": "unavailable",
@@ -595,6 +596,7 @@ class CognitiveMcpService:
                             **({"context": input_context} if input_context else {}),
                         },
                         "interaction_speaker": interaction_speaker(host_working_context),
+                        **({"interaction_trace_id": idempotency_key} if idempotency_key else {}),
                         "current_state_snapshot": observed_state(state_context),
                         "memory_steward": trace_payload,
                         "expression": {

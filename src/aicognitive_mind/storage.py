@@ -102,6 +102,8 @@ class DiagnosticStore(Protocol):
 
     async def read(self) -> list[DiagnosticObservation]: ...
 
+    async def interaction_events(self, interaction_id: str) -> list[DiagnosticObservation]: ...
+
 
 class MemoryStore(Protocol):
     async def remember(
@@ -358,6 +360,14 @@ class InMemoryDiagnosticStore:
 
     async def read(self) -> list[DiagnosticObservation]:
         return deepcopy(self._observations)
+
+    async def interaction_events(self, interaction_id: str) -> list[DiagnosticObservation]:
+        matches = [
+            row for row in self._observations
+            if row.component == "chatgpt_mcp" and row.operation == "interaction_trace"
+            and row.implementation.get("interaction_id") == interaction_id
+        ]
+        return deepcopy(sorted(matches, key=lambda row: row.observed_at)[-16:])
 
 
 class InMemoryMemoryStore:

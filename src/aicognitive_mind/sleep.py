@@ -23,6 +23,9 @@ from aicognitive_mind.domain import (
 from aicognitive_mind.storage import JournalStore, MemoryStore
 
 
+_JOURNAL_BATCH_SIZE = 250
+
+
 _STOP_WORDS = {
     "about", "after", "again", "also", "and", "are", "before", "but", "can",
     "could", "for", "from", "have", "into", "not", "our", "that", "the",
@@ -30,6 +33,10 @@ _STOP_WORDS = {
     "would", "you", "your", "user", "human", "content", "source", "input",
     "response", "memory", "steward", "context",
 }
+
+
+class SleepJournalChanged(RuntimeError):
+    """Journal membership changed below the scan cutoff; retry the whole scan."""
 
 
 class SleepPattern(BaseModel):
@@ -76,7 +83,7 @@ class SleepConsolidator:
         self, *, started_at: datetime | None = None, preview: bool = False,
     ) -> SleepReport:
         timestamp = started_at or datetime.now(UTC)
-        journal = await self._journal.read()
+        reviewed, journal_counts = await self._scan_journal(timestamp)
         memories = await self._memory.read()
 
         association_evidence: dict[str, list[DurableMemory]] = {}
@@ -111,7 +118,7 @@ class SleepConsolidator:
         patterns = patterns[: self._max_patterns]
 
         journal_signals = _recurring_journal_signals(
-            journal,
+            journal_counts,
             minimum_occurrences=self._minimum_journal_occurrences,
             limit=self._max_patterns,
         )
@@ -148,7 +155,7 @@ class SleepConsolidator:
 
         report = SleepReport(
             started_at=timestamp,
-            journal_entries_reviewed=len(journal),
+            journal_entries_reviewed=reviewed,
             durable_memories_reviewed=len(memories),
             recurring_journal_signals=journal_signals,
             patterns=tuple(patterns),
@@ -172,6 +179,29 @@ class SleepConsolidator:
         )
         return report
 
+    async def _scan_journal(self, cutoff: datetime) -> tuple[int, Counter[str]]:
+        """Aggregate across the full history before applying any signal threshold."""
+        counts: Counter[str] = Counter()
+        offset = 0
+        expected_total: int | None = None
+        while expected_total is None or offset < expected_total:
+            page, total = await self._journal.query_page(
+                offset=offset,
+                limit=_JOURNAL_BATCH_SIZE,
+                newest_first=False,
+                occurred_to=cutoff,
+            )
+            if expected_total is None:
+                expected_total = total
+            # A backdated append could shift OFFSET pagination and double-count
+            # earlier evidence. Do not consolidate or checkpoint a mixed scan.
+            if total != expected_total or len(page) != min(_JOURNAL_BATCH_SIZE, total - offset):
+                raise SleepJournalChanged("Journal changed during Sleep; rerun the scan.")
+            for entry in page:
+                counts.update(set(_tokens(_journal_text(entry))))
+            offset += len(page)
+        return offset, counts
+
 
 def _distinct_memories(items: list[DurableMemory]) -> list[DurableMemory]:
     seen: set[tuple[str, datetime]] = set()
@@ -185,15 +215,11 @@ def _distinct_memories(items: list[DurableMemory]) -> list[DurableMemory]:
 
 
 def _recurring_journal_signals(
-    entries: list[JournalEntry],
+    per_entry: Counter[str],
     *,
     minimum_occurrences: int,
     limit: int,
 ) -> tuple[str, ...]:
-    per_entry: Counter[str] = Counter()
-    for entry in entries:
-        text = _journal_text(entry)
-        per_entry.update(set(_tokens(text)))
     return tuple(
         token
         for token, count in sorted(

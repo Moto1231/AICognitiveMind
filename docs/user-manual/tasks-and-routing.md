@@ -125,3 +125,9 @@ Do not assume the connected chat model automatically substitutes for an unconfig
 - `run_sleep_cycle` with `preview: true` shows what Sleep would consolidate. A preview creates no durable memories, journal checkpoint, or community handoff. A regular run still consolidates repeated durable-memory patterns and records recurring journal signals; it does not archive or delete entries.
 - `preview_memory_review` samples up to four recent committed interactions for the authenticated Mind. It reports sampled, reviewed, candidate, and failed counts. Candidates are not saved memories. It can call the configured Memory Steward provider, but it does not update memory or advance the scheduler's checkpoint.
 - The existing optional journal scheduler runs Memory Review and Current State Review off the conversation path. Its interval defaults to off; Sleep is not part of that scheduler. These previews do not enable or configure a schedule.
+
+## Inspect an individual Steward exchange
+
+In **Administration → Journals**, open an interaction and expand **Memory Steward exchange**. The recorded review and decisions come from the selected journal entry. Linked transport events show the recall returned, the Save input, and the Save result when recorded. Older or degraded turns can have missing phases. **Copy question for Axiom** copies that interaction's ID so you can ask about the recorded exchange in a connected chat; it does not rerun the Steward.
+
+Sleep reads up to 250 journal records at a time through the start-of-run cutoff. It combines the counts across all pages before it evaluates recurring signals. It does not resume across a process restart or add new semantic pattern classification. No schedule is enabled by this change.
