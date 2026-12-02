@@ -108,6 +108,25 @@ class JournalReviewTests(unittest.TestCase):
         asyncio.run(scenario())
 
 
+    def test_preview_leaves_memory_journal_and_checkpoints_unchanged(self):
+        async def scenario():
+            service, journal, memory, _, records = await setup()
+            before_journal, before_memory = await journal.read(), await memory.read()
+            runner = JournalReviewRunner(service, journal, records)
+            assert await runner.preview_memory(now=NOW) == {
+                "sampled": 1, "reviewed": 1, "candidates": 1, "failed": 0,
+            }
+            assert await journal.read() == before_journal
+            assert await memory.read() == before_memory
+            for lane in ("current_state_review", "memory_review"):
+                assert await records.get(f"journal_review_{lane}") is None
+            assert service._steward_runtime.audit_calls == 0
+            assert await runner.run_once(now=NOW) == {
+                "current_state_review": 1, "memory_review": 1,
+            }
+            assert len(await memory.read()) == 1
+        asyncio.run(scenario())
+
     def test_unsupported_state_quote_and_repeated_memory_commit(self):
         async def scenario():
             service, _, memory, entry, _ = await setup()

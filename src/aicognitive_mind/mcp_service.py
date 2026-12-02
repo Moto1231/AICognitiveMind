@@ -658,7 +658,7 @@ class CognitiveMcpService:
         }}
 
     async def review_journal_entry(
-        self, lane: str, entry: JournalEntry, *, idempotency_key: str,
+        self, lane: str, entry: JournalEntry, *, idempotency_key: str, preview: bool = False,
     ) -> dict[str, Any]:
         """Review the original evidence without running a new interaction."""
         if lane not in {"current_state_review", "memory_review"}:
@@ -729,6 +729,8 @@ class CognitiveMcpService:
             if proposal.memory_class not in {MemoryClass.WORKING, MemoryClass.EPISODIC}
             and all(ground.startswith("user_message: ") for ground in proposal.grounding)
         )
+        if preview:
+            return {"candidates": len(proposals)}
         if not proposals:
             return {}
         # Start the optimistic write only after the slow provider round. Keep the

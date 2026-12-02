@@ -113,6 +113,30 @@ class JournalReviewRunner:
             record = next_record
         return count
 
+    async def preview_memory(self, *, now: datetime | None = None) -> dict[str, int]:
+        """Check one recent batch without committing proposals or advancing a cursor."""
+        now = now or utc_now()
+        rows, _ = await self.journal.query_page(
+            offset=0, limit=self.batch_size, newest_first=True,
+            kind=JournalKind.INTERACTION.value, occurred_from=now - STARTUP_LOOKBACK,
+            occurred_to=now - COMMIT_GRACE,
+        )
+        report = {"sampled": len(rows), "reviewed": 0, "candidates": 0, "failed": 0}
+        for entry in rows:
+            try:
+                outcome = await self.service.review_journal_entry(
+                    "memory_review", entry, idempotency_key=journal_review_key(entry),
+                    preview=True,
+                )
+            except Exception as exc:
+                LOG.warning("memory review preview failed: %s", type(exc).__name__)
+                report["failed"] += 1
+                continue
+            if "candidates" in outcome:
+                report["reviewed"] += 1
+                report["candidates"] += outcome["candidates"]
+        return report
+
     async def run_once(self, *, now: datetime | None = None) -> dict[str, int]:
         async with self._lock:
             now = now or utc_now()

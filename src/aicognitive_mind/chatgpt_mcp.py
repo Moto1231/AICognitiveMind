@@ -28,6 +28,7 @@ from aicognitive_mind.domain import DiagnosticObservation
 from aicognitive_mind.github_capability import GitHubCapability
 from aicognitive_mind.host_context import HostWorkingContext
 from aicognitive_mind.host_runtime import HostRuntime, RuntimeRecords
+from aicognitive_mind.journal_review import JournalReviewRunner
 from aicognitive_mind.mcp_events import STATE_KEY, event_owner, register_message_events
 from aicognitive_mind.mcp_registry import MCPServerRegistry
 from aicognitive_mind.mcp_server import (
@@ -854,11 +855,12 @@ def build_chatgpt_mcp(
             open_world_hint=False,
         )
     )
-    async def run_sleep_cycle(ctx: Context[AppState]) -> dict[str, Any]:
+    async def run_sleep_cycle(ctx: Context[AppState], preview: bool = False) -> dict[str, Any]:
         """Manually run Axiom's subconscious sleep-cycle consolidation now.
 
         Reviews the current journal and durable memory, records recurring grounded
         patterns, and appends the normal sleep-consolidation checkpoint.
+        Set preview to report candidates without creating memories, checkpoints, or handoffs.
         """
         state = request_state(ctx)
         storage = state.storage
@@ -866,11 +868,11 @@ def build_chatgpt_mcp(
         report = await SleepConsolidator(
             journal=storage.journal, memory=storage.memory,
             **sleep_function_settings(configuration["functions"]["sleep"]),
-        ).sleep()
+        ).sleep(preview=preview)
         response = report.model_dump(mode="json")
         community = getattr(state, "community_memory", None)
         principal = getattr(state, "community_principal", None)
-        if community is None or principal is None:
+        if preview or community is None or principal is None:
             return response
 
         try:
@@ -884,6 +886,17 @@ def build_chatgpt_mcp(
             emit("community sleep unavailable error=%s", type(exc).__name__)
             response["community_memory"] = {"status": "unavailable"}
         return response
+
+    @account_tool(annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False))
+    async def preview_memory_review(ctx: Context[AppState]) -> dict[str, int]:
+        """Review up to four recent journal entries without saving memories.
+
+        Uses the configured Memory Steward provider. Does not advance scheduled review.
+        """
+        state = request_state(ctx)
+        return await JournalReviewRunner(
+            state.mind_service, state.storage.journal, RuntimeRecords(state.storage.mind),
+        ).preview_memory()
 
     @account_tool(annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False))
     async def get_community_memory_setting(ctx: Context[AppState]) -> dict[str, bool]:
