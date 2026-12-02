@@ -45,6 +45,8 @@ class SleepReport(BaseModel):
     recurring_journal_signals: tuple[str, ...] = ()
     patterns: tuple[SleepPattern, ...] = ()
     consolidated_memories: tuple[str, ...] = ()
+    preview: bool = False
+    proposed_consolidations: tuple[str, ...] = ()
 
 
 class SleepConsolidator:
@@ -70,7 +72,9 @@ class SleepConsolidator:
         self._minimum_journal_occurrences = minimum_journal_occurrences
         self._max_patterns = max_patterns
 
-    async def sleep(self, *, started_at: datetime | None = None) -> SleepReport:
+    async def sleep(
+        self, *, started_at: datetime | None = None, preview: bool = False,
+    ) -> SleepReport:
         timestamp = started_at or datetime.now(UTC)
         journal = await self._journal.read()
         memories = await self._memory.read()
@@ -114,6 +118,7 @@ class SleepConsolidator:
 
         existing = {item.content.casefold() for item in memories}
         consolidated: list[str] = []
+        proposed: list[str] = []
         for pattern in patterns:
             content = (
                 f"Sleep consolidation recognized a recurring association: "
@@ -121,6 +126,10 @@ class SleepConsolidator:
                 f"{pattern.durable_memory_count} distinct durable memories."
             )
             if content.casefold() in existing:
+                continue
+            existing.add(content.casefold())
+            if preview:
+                proposed.append(content)
                 continue
             await self._memory.remember(
                 DurableMemory(
@@ -135,7 +144,6 @@ class SleepConsolidator:
                 ),
                 recorded_by=CognitiveActor.SUBCONSCIOUS_MEMORY_STEWARD,
             )
-            existing.add(content.casefold())
             consolidated.append(content)
 
         report = SleepReport(
@@ -145,7 +153,11 @@ class SleepConsolidator:
             recurring_journal_signals=journal_signals,
             patterns=tuple(patterns),
             consolidated_memories=tuple(consolidated),
+            preview=preview,
+            proposed_consolidations=tuple(proposed),
         )
+        if preview:
+            return report
         await self._journal.append(
             JournalEntry(
                 kind=JournalKind.CHECKPOINT,

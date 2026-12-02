@@ -119,3 +119,9 @@ Do not assume the connected chat model automatically substitutes for an unconfig
 - [src/aicognitive_mind/task_behaviors.py](https://github.com/Moto1231/AICognitiveMind/blob/57f38db876e63d45e37f58f57768e25396a75a8d/src/aicognitive_mind/task_behaviors.py)
 - [src/aicognitive_mind/task_dispatcher.py](https://github.com/Moto1231/AICognitiveMind/blob/57f38db876e63d45e37f58f57768e25396a75a8d/src/aicognitive_mind/task_dispatcher.py)
 - [src/aicognitive_mind/provider_routing.py](https://github.com/Moto1231/AICognitiveMind/blob/57f38db876e63d45e37f58f57768e25396a75a8d/src/aicognitive_mind/provider_routing.py)
+
+## Memory Steward: verify before scheduling
+
+- `run_sleep_cycle` with `preview: true` shows what Sleep would consolidate. A preview creates no durable memories, journal checkpoint, or community handoff. A regular run still consolidates repeated durable-memory patterns and records recurring journal signals; it does not archive or delete entries.
+- `preview_memory_review` samples up to four recent committed interactions for the authenticated Mind. It reports sampled, reviewed, candidate, and failed counts. Candidates are not saved memories. It can call the configured Memory Steward provider, but it does not update memory or advance the scheduler's checkpoint.
+- The existing optional journal scheduler runs Memory Review and Current State Review off the conversation path. Its interval defaults to off; Sleep is not part of that scheduler. These previews do not enable or configure a schedule.

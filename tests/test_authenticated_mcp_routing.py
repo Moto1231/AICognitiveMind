@@ -5,6 +5,7 @@ import base64
 import hashlib
 import time
 from contextvars import ContextVar
+from datetime import UTC, datetime, timedelta
 from functools import wraps
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -197,6 +198,28 @@ class AuthenticatedMcpRoutingTests(unittest.IsolatedAsyncioTestCase):
         finally:
             self.current_access.reset(handle)
 
+    async def test_memory_review_preview_samples_only_the_authenticated_account(self):
+        personal = scope_storage(self.storage, self.alpha.mind_id).journal
+        await personal.append(JournalEntry(
+            kind=JournalKind.INTERACTION,
+            occurred_at=datetime.now(UTC) - timedelta(minutes=5),
+            experience={"input": {"source": "human", "content": "A synthetic decision."}},
+        ), recorded_by=CognitiveActor.CONSCIOUS_WORKSPACE)
+
+        with patch.object(CognitiveMcpService, "review_journal_entry",
+                          new_callable=AsyncMock, return_value={"candidates": 1}) as review:
+            with self.assertRaises(MCPError):
+                await self.invoke("preview_memory_review")
+            self.assertEqual(await self.invoke("preview_memory_review", self.beta), {
+                "sampled": 0, "reviewed": 0, "candidates": 0, "failed": 0,
+            })
+            self.assertEqual(await self.invoke("preview_memory_review", self.alpha), {
+                "sampled": 1, "reviewed": 1, "candidates": 1, "failed": 0,
+            })
+            review.assert_awaited_once()
+            self.assertTrue(review.call_args.kwargs["preview"])
+        self.assertEqual(len(await personal.read()), 1)
+
     async def test_community_memory_follows_verified_account_and_real_sleep_path(self):
         self.assertEqual(
             await self.invoke("get_community_memory_setting", self.alpha),
@@ -228,7 +251,12 @@ class AuthenticatedMcpRoutingTests(unittest.IsolatedAsyncioTestCase):
             ), recorded_by=CognitiveActor.CONSCIOUS_WORKSPACE)
             await self.invoke("set_community_memory_setting", self.alpha, enabled=True)
             await self.invoke("set_community_memory_setting", self.beta, enabled=True)
+            journal_before = await personal.read()
             with patch.object(TaskModelDispatcher, "complete_chat", new_callable=AsyncMock) as ai:
+                preview = await self.invoke("run_sleep_cycle", self.alpha, preview=True)
+                self.assertTrue(preview["preview"])
+                self.assertNotIn("community_memory", preview)
+                self.assertEqual(await personal.read(), journal_before)
                 result = await self.invoke("run_sleep_cycle", self.alpha)
                 ai.assert_not_awaited()
             self.assertTrue(any(

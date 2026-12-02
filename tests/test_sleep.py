@@ -88,6 +88,32 @@ class SleepConsolidatorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(checkpoint.kind, JournalKind.CHECKPOINT)
         self.assertEqual(checkpoint.experience["phase"], "sleep_consolidation")
 
+    async def test_preview_matches_write_candidates_without_mutating_stores(self) -> None:
+        for content in ("First project fact.", "Second project fact."):
+            await self.memory.remember(
+                DurableMemory(
+                    memory_class=MemoryClass.PROCEDURAL,
+                    content=content,
+                    associations=("shared-pattern",),
+                    grounding=("evidence",),
+                ),
+                recorded_by=CognitiveActor.CONSCIOUS_MEMORY_STEWARD,
+            )
+        before_journal, before_memory = await self.journal.read(), await self.memory.read()
+        preview = await self.sleep.sleep(preview=True)
+
+        self.assertTrue(preview.preview)
+        self.assertEqual(len(preview.proposed_consolidations), 1)
+        self.assertFalse(preview.consolidated_memories)
+        self.assertEqual(await self.journal.read(), before_journal)
+        self.assertEqual(await self.memory.read(), before_memory)
+
+        written = await self.sleep.sleep()
+        self.assertFalse(written.preview)
+        self.assertEqual(written.consolidated_memories, preview.proposed_consolidations)
+        self.assertEqual(len(await self.journal.read()), len(before_journal) + 1)
+        self.assertEqual(len(await self.memory.read()), len(before_memory) + 1)
+
     async def test_repeated_sleep_is_idempotent_for_pattern_memory(self) -> None:
         for content in ("First project fact.", "Second project fact."):
             await self.memory.remember(

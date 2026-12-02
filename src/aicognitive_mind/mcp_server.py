@@ -414,15 +414,15 @@ async def execute_task(
 
 
 @mcp.tool()
-async def run_sleep_cycle(ctx: Context[AppState]) -> dict[str, Any]:
-    """Manually run Axiom's subconscious sleep-cycle consolidation now."""
+async def run_sleep_cycle(ctx: Context[AppState], preview: bool = False) -> dict[str, Any]:
+    """Run sleep consolidation, or preview candidates without writes."""
     storage = ctx.request_context.lifespan_context.storage
     configuration = await CognitiveConfigurationRegistry(RuntimeRecords(storage.mind)).effective()
     report = await SleepConsolidator(
         journal=storage.journal,
         memory=storage.memory,
         **sleep_function_settings(configuration["functions"]["sleep"]),
-    ).sleep()
+    ).sleep(preview=preview)
     return report.model_dump(mode="json")
 
 @mcp.tool()
