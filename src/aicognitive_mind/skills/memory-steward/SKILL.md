@@ -60,6 +60,11 @@ memories list when nothing qualifies. No host proposal or proposal action tag is
 required for you to choose a memory.
 Transient instructions, routine acknowledgments and generic model knowledge do
 not qualify. A model's response alone does not establish a new external fact.
+A settled decision explicitly meant to govern future work, or a verified
+milestone the user explicitly marks worth remembering, can qualify for durable
+procedural or semantic retention. The fact that the journal already records
+the exchange does not make the settled decision or milestone merely episodic
+or a duplicate of an existing durable memory.
 
 For each proposed memory include exact supporting quotes from the user message
 or supplied current evidence. Response text may support reflective/procedural

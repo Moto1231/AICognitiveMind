@@ -9,6 +9,7 @@ import httpx
 from jsonschema import Draft202012Validator
 from pydantic import ValidationError
 
+from aicognitive_mind.config import Settings
 from aicognitive_mind.domain import (
     CognitiveActor,
     CognitiveMind,
@@ -18,6 +19,7 @@ from aicognitive_mind.domain import (
 )
 from aicognitive_mind.host_runtime import RuntimeRecords
 from aicognitive_mind.mcp_service import CognitiveMcpService, MemoryProposal
+from aicognitive_mind.persistence import create_storage
 from aicognitive_mind.provider_endpoints import ProviderEndpoint, ProviderEndpointRegistry
 from aicognitive_mind.retrieval import candidates
 from aicognitive_mind.steward_agent import (
@@ -33,6 +35,7 @@ from aicognitive_mind.steward_agent import (
     steward_action_tools,
 )
 from aicognitive_mind.storage import InMemoryJournalStore, InMemoryMemoryStore, InMemoryMindStore
+from aicognitive_mind.surreal_storage import SurrealMemoryStore
 from aicognitive_mind.task_dispatcher import TaskDispatchError, TaskModelDispatcher
 from aicognitive_mind.task_model_assignments import (
     TaskFallbackAssignment,
@@ -738,6 +741,81 @@ class StewardAgentTests(unittest.IsolatedAsyncioTestCase):
                     [item.grounding for item in await memory.read()],
                     [("user_message: Atlas uses SurrealDB",)],
                 )
+
+    async def test_blank_support_is_repaired_before_unavailable_fallback_and_recalled_fresh(self):
+        storage = await create_storage(Settings(
+            storage_provider="surreal", surrealdb_uri="mem://",
+            surrealdb_namespace="save_repair", surrealdb_database="test",
+            axiom_mind_id="synthetic_atlas",
+        ))
+        self.addAsyncCleanup(storage.runtime.close)
+        memory = storage.memory
+        service = CognitiveMcpService(storage.mind, storage.journal, memory)
+        await service.initialize("Axiom")
+        records = await self.configured_steward_pool(service, count=2)
+        decision = "Atlas uses SurrealDB."
+        invalid = self.learning(support=[
+            {"source": "user_message", "quote": decision},
+            {"source": "current_evidence", "quote": ""},
+        ])
+        calls = []
+
+        def handle(request):
+            body = json.loads(request.content)
+            calls.append((request.url.host, body))
+            if request.url.host != "provider-0.example":
+                return httpx.Response(503)
+            action = [SKIP, invalid, self.learning(), SEARCH, BRIEF][len(calls) - 1]
+            return httpx.Response(200, json={"choices": [{"message": native_message(action)}]})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+            dispatcher = TaskModelDispatcher(records, client=client)
+            service._steward_runtime = dispatcher
+            begun = await service.begin_interaction(decision, {})
+            completed = await service.complete_interaction(
+                decision, "Understood.", idempotency_key=begun["idempotency_key"],
+                host_working_context={},
+            )
+            fresh = CognitiveMcpService(storage.mind, storage.journal, memory)
+            fresh._steward_runtime = dispatcher
+            recalled = await fresh.begin_interaction("What database did we choose for Atlas?", {})
+
+        self.assertEqual([host for host, _ in calls], ["provider-0.example"] * 5)
+        feedback = json.loads(calls[2][1]["messages"][-1]["content"])
+        self.assertIn("finish.memories.0.support.1.quote", feedback["validation_error"])
+        self.assertIn("Omit empty or placeholder", feedback["correction"])
+        self.assertIn("Do not emit placeholder support items", calls[1][1]["messages"][0]["content"])
+        self.assertEqual(completed["memory_review"]["validation_corrections"], 1)
+        self.assertEqual(completed["memory_decisions"][0]["destination"], "durable_memory")
+        saved, = await memory.read()
+        self.assertEqual(saved.content, decision)
+        self.assertEqual(saved.grounding, ("user_message: Atlas uses SurrealDB",))
+        brief = recalled["recalled_context"]
+        self.assertEqual(brief["summary"], decision)
+        self.assertEqual(brief["sources"][0]["kind"], "semantic")
+        self.assertEqual(brief["sources"][0]["occurred_at"], saved.formed_at.isoformat())
+        self.assertEqual({step["source"] for step in brief["search_trace"]}, {"memory"})
+        self.assertEqual(await SurrealMemoryStore(storage.runtime.database, "unrelated").read(), [])
+
+    async def test_repeated_blank_support_cannot_write_partial_memory(self):
+        service, _, memory = await self.service(None)
+        records = await self.configured_steward_pool(service, count=2)
+        invalid = self.learning(support=[{"source": "user_message", "quote": ""}])
+        calls = []
+
+        def handle(request):
+            calls.append(request.url.host)
+            if request.url.host != "provider-0.example":
+                return httpx.Response(503)
+            return httpx.Response(200, json={"choices": [{"message": native_message(invalid)}]})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+            service._steward_runtime = TaskModelDispatcher(records, client=client)
+            with self.assertRaises(StewardAssessmentExhausted):
+                await service.complete_interaction("Atlas uses SurrealDB.", "Understood.")
+
+        self.assertEqual(calls, ["provider-0.example", "provider-0.example", "provider-1.example"])
+        self.assertEqual(await memory.read(), [])
 
     async def test_review_repairs_invalid_evidence_source_once_and_revalidates(self):
         invalid = self.learning()
