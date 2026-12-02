@@ -119,6 +119,16 @@ unresolved recall, rather than claiming that all history was searched.
 """
 
 
+# Runtime evidence contract: applies even when the Administrator customizes Save.
+SAVE_EVIDENCE_PROTOCOL = """
+Save evidence protocol:
+Do not emit placeholder support items. Every support item must quote nonempty,
+verbatim text from its named source. One valid quote is enough when it establishes
+the memory. If current_evidence is empty, do not cite it. Use only reference IDs
+returned by search; if none are needed, omit references or use an empty array.
+"""
+
+
 class RecallFinish(Step):
     action: Literal["finish"]
     outcome: Literal["no_recall_needed", "no_relevant_memory", "recalled"]
@@ -335,6 +345,8 @@ class ModelMemorySteward(MemoryStewardTool):
                     skill = "\n\n".join(part for part in (common, policy) if part)
                 if phase == "recall" and skill_enabled:
                     skill += "\n\n" + RECALL_SEARCH_PROTOCOL
+                elif phase == "review" and skill_enabled:
+                    skill += "\n\n" + SAVE_EVIDENCE_PROTOCOL
                 context = {
                     "phase": phase,
                     "identity": self._mind.identity.model_dump(mode="json"),
@@ -440,18 +452,18 @@ class ModelMemorySteward(MemoryStewardTool):
                             validate_finish(step)
                     except (ValidationError, StewardProtocolError) as exc:
                         invalid_evidence_source = False
+                        invalid_support = False
                         if isinstance(exc, ValidationError):
                             errors = exc.errors(include_input=False, include_url=False)
-                            invalid_evidence_source = any(
-                                error["type"] == "literal_error"
-                                and len(location := error["loc"]) == 6
-                                and location[:2] == ("finish", "memories")
-                                and isinstance(location[2], int)
-                                and location[3] == "support"
-                                and isinstance(location[4], int)
-                                and location[5] == "source"
-                                for error in errors
-                            )
+                            for error in errors:
+                                location = error["loc"]
+                                if not finish_only and location[:1] == ("finish",):
+                                    location = location[1:]
+                                if (len(location) >= 3 and location[0] == "memories"
+                                        and isinstance(location[1], int) and location[2] == "support"):
+                                    invalid_support = True
+                                    if error["type"] == "literal_error" and location[-1] == "source":
+                                        invalid_evidence_source = True
                             detail = "; ".join(
                                 f"{'.'.join(map(str, error['loc'])) or 'response'}: "
                                 f"{error['msg']}"
@@ -464,9 +476,11 @@ class ModelMemorySteward(MemoryStewardTool):
                         can_correct_recall = bool(is_missing_query and recall_corrections)
                         if phase == "recall" and is_missing_query:
                             missing_query = True
+                        # Support schema errors and invalid source references/quotes
+                        # get one same-provider repair, with full revalidation before writes.
                         can_correct_review = phase == "review" and not review_repair_used and (
                             singleton_review
-                            or invalid_evidence_source
+                            or invalid_support
                             or isinstance(exc, (InvalidSourceReference, InvalidReviewGrounding))
                         )
                         if can_correct_review:
@@ -496,14 +510,13 @@ class ModelMemorySteward(MemoryStewardTool):
                                     "the actual admissible source and quote exact text from it; "
                                     "do not relabel unsupported evidence."
                                     if can_correct_review and invalid_evidence_source else
-                                    "Return one corrected Save decision. Use only record references "
-                                    "returned by search; omit optional references not used. For each "
-                                    "memory, quote exact text from the named source. If the cited "
-                                    "source is empty, use the actual admissible source. Never invent "
-                                    "a quote or save an unsupported memory."
-                                    if can_correct_review and isinstance(
-                                        exc, (InvalidSourceReference, InvalidReviewGrounding)
-                                    ) else
+                                    "Return one corrected Save decision matching the schema. Use only "
+                                    "record references returned by search and omit unused references. "
+                                    "For each memory, quote exact text from the named admissible source. "
+                                    "Omit empty or placeholder support items; keep at least one "
+                                    "nonempty admissible quote for every retained memory. Never invent "
+                                    "a quote or save unsupported learning. Preserve supported decisions."
+                                    if can_correct_review else
                                     f"Return one corrected {phase} matching the phase schema. "
                                     "Preserve supported decisions and their classifications; "
                                     "do not invent evidence or silently discard valid learning. "
