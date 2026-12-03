@@ -311,10 +311,12 @@ class SurrealJournalStore:
         kind: str,
         occurred_at: Any,
     ) -> JournalEntry | None:
-        for entry in await self.read():
-            if entry.kind.value == kind and entry.occurred_at == occurred_at:
-                return entry
-        return None
+        records = _records(await self._database.query(
+            "SELECT * FROM journal WHERE mind_id = $mind_id AND kind = $kind "
+            "AND <datetime>occurred_at = <datetime>$occurred_at ORDER BY id ASC LIMIT 1;",
+            {"mind_id": self.mind_id, "kind": kind, "occurred_at": occurred_at.isoformat()},
+        ))
+        return JournalEntry.model_validate(_document(records[0])) if records else None
 
 
 class SurrealDiagnosticStore:
@@ -341,6 +343,16 @@ class SurrealDiagnosticStore:
             DiagnosticObservation.model_validate(_document(record)) for record in records
         ]
         return sorted(observations, key=lambda observation: observation.observed_at)
+
+    async def interaction_events(self, interaction_id: str) -> list[DiagnosticObservation]:
+        records = _records(await self._database.query(
+            "SELECT * FROM diagnostics WHERE mind_id = $mind_id "
+            "AND component = 'chatgpt_mcp' AND operation = 'interaction_trace' "
+            "AND implementation.interaction_id = $interaction_id "
+            "ORDER BY observed_at DESC LIMIT 16;",
+            {"mind_id": self.mind_id, "interaction_id": interaction_id},
+        ))
+        return [DiagnosticObservation.model_validate(_document(row)) for row in reversed(records)]
 
 
 class SurrealMemoryStore:

@@ -543,6 +543,15 @@ class MongoDiagnosticStore:
         ).sort("observed_at", ASCENDING)
         return [DiagnosticObservation.model_validate(document) async for document in cursor]
 
+    async def interaction_events(self, interaction_id: str) -> list[DiagnosticObservation]:
+        cursor = self._collection.find({
+            "mind_id": self.mind_id, "component": "chatgpt_mcp",
+            "operation": "interaction_trace", "implementation.interaction_id": interaction_id,
+        }, {"_id": 0, "mind_id": 0}).sort("observed_at", -1).limit(16)
+        return list(reversed([
+            DiagnosticObservation.model_validate(row) async for row in cursor
+        ]))
+
 
 class MongoMemoryStore:
     """Whole durable memories, curated by a Memory Steward without domain keys."""

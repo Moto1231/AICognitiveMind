@@ -413,13 +413,7 @@ def build_chatgpt_mcp(
     async def interaction_trace(interaction_id: str, ctx: Context[AppState]) -> dict[str, Any]:
         """Return the server-observed transport trace for exactly one Axiom interaction."""
         state = request_state(ctx)
-        events = [
-            observation for observation in await state.storage.diagnostics.read()
-            if observation.component == "chatgpt_mcp"
-            and observation.operation == "interaction_trace"
-            and observation.implementation.get("interaction_id") == interaction_id
-        ]
-        events.sort(key=lambda item: item.observed_at)
+        events = await state.storage.diagnostics.interaction_events(interaction_id)
         phases = [item.implementation.get("phase") for item in events]
         return {
             "interaction_id": interaction_id,

@@ -1837,6 +1837,24 @@ async def portal_journal_detail(
     )
 
 
+@app.post("/v1/portal/admin/journal/steward")
+async def portal_journal_steward(body: JournalDetailRequest, request: Request) -> dict[str, Any]:
+    """Read the recorded exchange for one journal entry in the active Mind."""
+    from aicognitive_mind.steward_inspector import steward_inspection
+
+    require_admin(request)
+    tenant = getattr(request.state, "tenant_storage", None)
+    storage = tenant if tenant is not None else request.app.state.storage
+    if body.kind != JournalKind.INTERACTION:
+        raise HTTPException(status_code=404, detail="Interaction was not found")
+    entry = await storage.journal.find_exact(kind=body.kind.value, occurred_at=body.occurred_at)
+    if entry is None:
+        raise HTTPException(status_code=404, detail="Interaction was not found")
+    trace_id = entry.experience.get("interaction_trace_id")
+    events = await storage.diagnostics.interaction_events(trace_id) if trace_id else []
+    return steward_inspection(entry, events)
+
+
 async def _apply_admin_memory_revision(
     *,
     original: DurableMemory,

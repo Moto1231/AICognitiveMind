@@ -2466,6 +2466,83 @@ function renderJournalDetail(entry) {
   );
 }
 
+async function renderStewardExchange(entry) {
+  const panel = document.createElement("details");
+  panel.className = "journal-block";
+  const title = document.createElement("summary");
+  title.textContent = "Memory Steward exchange";
+  const content = document.createElement("div");
+  panel.append(title, content);
+  el.journalStructuredDetail.append(panel);
+  let loaded = false;
+  panel.addEventListener("toggle", async () => {
+    if (!panel.open || loaded) return;
+    loaded = true;
+    content.textContent = "Loading…";
+    try {
+      const trace = await api("/v1/portal/admin/journal/steward", {
+        method: "POST",
+        body: JSON.stringify({kind: entry.kind, occurred_at: entry.occurred_at}),
+      }, true);
+      if (state.activeJournal !== entry || !state.adminAuthorized || state.mode !== "admin") return;
+      content.replaceChildren();
+      const review = trace.journal_review || {};
+      const assessment = review.assessment || {};
+      const reason = assessment.reason || review.failure_class || "No review reason was recorded.";
+      content.append(addJournalBlock("Recorded review", reason));
+      for (const decision of review.memory_decisions || []) {
+        const facts = [
+          decision.accepted ? "Accepted" : "Not accepted",
+          decision.destination ? displayLabel(decision.destination) : "",
+          decision.reason,
+          decision.memory?.content || decision.context?.content,
+        ].filter(Boolean);
+        content.append(addJournalBlock("Memory decision", facts.join("\n")));
+      }
+      const labels = {
+        begin: "Recall · Steward → Reasoning",
+        complete_request: "Save · Reasoning → Steward",
+        complete_response: "Save · Steward → Reasoning",
+        complete_error: "Save · Error",
+      };
+      for (const event of trace.exchange || []) {
+        const detail = document.createElement("details");
+        const heading = document.createElement("summary");
+        const payload = document.createElement("pre");
+        heading.textContent = labels[event.phase] || event.phase;
+        payload.className = "exact-content";
+        payload.textContent = JSON.stringify(event.recorded, null, 2);
+        detail.append(heading, payload);
+        content.append(detail);
+      }
+      if (!(trace.exchange || []).length) {
+        content.append(addJournalBlock("Exchange", "No linked transport events were recorded for this turn."));
+      }
+      if (trace.trace_id) {
+        content.append(addJournalBlock("Interaction ID", trace.trace_id));
+        const copy = document.createElement("button");
+        copy.type = "button";
+        copy.className = "secondary-button";
+        copy.textContent = "Copy question for Axiom";
+        copy.addEventListener("click", async () => {
+          try {
+            await navigator.clipboard.writeText(
+              `Inspect Axiom interaction ${trace.trace_id}. What did the Memory Steward receive and return, and why did it make its memory decision? Use only the recorded trace.`
+            );
+            toast("Question copied.");
+          } catch (error) {
+            toast("Couldn’t copy the question.", true);
+          }
+        });
+        content.append(copy);
+      }
+    } catch (error) {
+      content.textContent = error.message;
+      loaded = false;
+    }
+  });
+}
+
 async function openJournalInspector(summary) {
   try {
     const entry = await api("/v1/portal/journal/detail", {
@@ -2479,6 +2556,9 @@ async function openJournalInspector(summary) {
     el.journalInspectorKind.textContent = displayLabel(entry.kind);
     el.journalInspectorOccurredAt.textContent = formatBrowserDateTime(entry.occurred_at);
     renderJournalDetail(entry);
+    if (entry.kind === "interaction" && state.mode === "admin" && state.adminAuthorized) {
+      renderStewardExchange(entry);
+    }
     await renderJournalEvidence(entry);
     el.journalInspectorRaw.textContent = JSON.stringify(entry, null, 2);
     el.journalInspector.classList.remove("hidden");
