@@ -1,3 +1,4 @@
+import asyncio
 import json
 import unittest
 from types import SimpleNamespace
@@ -7,8 +8,10 @@ from aicognitive_mind.host_context import HostWorkingContext
 from aicognitive_mind.mcp_service import MemoryProposal
 from aicognitive_mind.reference_host import (
     CognitiveMindHost,
+    HiveMindReasoner,
     HostReasoningResult,
     OpenAIHostReasoner,
+    build_parser,
 )
 
 
@@ -129,6 +132,80 @@ class ReferenceHostTests(unittest.IsolatedAsyncioTestCase):
             "Discussing Will's birthday.",
         )
         self.assertEqual(turn.memory_decisions, ({"accepted": True},))
+
+    async def test_hive_uses_one_begin_and_one_commit_for_all_workers(self) -> None:
+        client = FakeMcpClient()
+        primary = FakeReasoner()
+        seen: list[str] = []
+        both_started = asyncio.Event()
+
+        class Worker:
+            async def reason(
+                self, message: str, context: dict[str, Any],
+            ) -> HostReasoningResult:
+                assert message == "What do you remember?"
+                assert context["hive_advisory_worker"] is True
+                assert "naming" not in context and "idempotency_key" not in context
+                assert context["mind"]["identity"]["self_name"] == "Genesis"
+                seen.append(context["recalled_context"]["summary"])
+                context["recalled_context"]["summary"] = "Worker-only change"
+                if len(seen) == 2:
+                    both_started.set()
+                await both_started.wait()
+                return HostReasoningResult(
+                    response_text="Double-check the date.",
+                    working_context=HostWorkingContext(summary="Worker-only context"),
+                    proposed_memories=(MemoryProposal(
+                        memory_class="semantic",
+                        content="Worker-only draft.",
+                        grounding=("Worker output",),
+                    ),),
+                )
+
+        host = CognitiveMindHost(
+            client=client, reasoner=HiveMindReasoner(primary, (Worker(), Worker())),
+        )
+        turn = await asyncio.wait_for(host.interact("What do you remember?"), timeout=1)
+        self.assertEqual(seen, ["Birthday memory recalled."] * 2)
+        assert primary.begin_context is not None
+        self.assertEqual(
+            primary.begin_context["hive_advisory_notes"], ["Double-check the date."] * 2,
+        )
+        self.assertEqual(
+            primary.begin_context["recalled_context"]["summary"], "Birthday memory recalled.",
+        )
+        self.assertEqual(turn.response_text, "Your birthday is February 7.")
+        self.assertEqual([name for name, _ in client.calls], [
+            "begin_interaction", "complete_interaction",
+        ])
+        commit = client.calls[1][1]
+        self.assertEqual(commit["idempotency_key"], "turn-key")
+        self.assertEqual(commit["host_working_context"]["summary"], "Discussing Will's birthday.")
+        self.assertNotIn("Worker-only", json.dumps(commit))
+
+    async def test_hive_can_finish_with_a_failed_or_timed_out_worker(self) -> None:
+        primary = FakeReasoner()
+
+        class BrokenWorker:
+            async def reason(self, message: str, context: dict[str, Any]) -> HostReasoningResult:
+                raise RuntimeError("offline")
+
+        class SlowWorker:
+            async def reason(self, message: str, context: dict[str, Any]) -> HostReasoningResult:
+                await asyncio.sleep(10)
+                raise AssertionError("worker should have timed out")
+
+        reasoner = HiveMindReasoner(
+            primary, (BrokenWorker(), SlowWorker()), worker_timeout_seconds=0.01,
+        )
+        result = await asyncio.wait_for(reasoner.reason("Hello", {}), timeout=1)
+        self.assertEqual(result.response_text, "Your birthday is February 7.")
+        assert primary.begin_context is not None
+        self.assertEqual(primary.begin_context["hive_advisory_notes"], [])
+
+    def test_hive_cli_is_opt_in(self) -> None:
+        self.assertFalse(build_parser().parse_args([]).hive)
+        self.assertTrue(build_parser().parse_args(["--hive"]).hive)
 
     async def test_host_passes_its_updated_context_into_the_next_turn(self) -> None:
         client = FakeMcpClient()
