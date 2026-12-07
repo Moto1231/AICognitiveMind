@@ -61,6 +61,7 @@ async def main() -> None:
         if first["status"] != "ready_to_reason":
             raise RuntimeError(f"Unexpected begin result: {first}")
 
+        before = structured(await client.call_tool("mind_status", {}), "mind_status")
         completed = await client.call_tool(
             "complete_interaction",
             {
@@ -88,7 +89,10 @@ async def main() -> None:
 
         status = await client.call_tool("mind_status", {})
         snapshot = structured(status, "mind_status")
-        if snapshot["durable_memory_count"] or snapshot["journal_experience_count"] != 1:
+        if (
+            snapshot["durable_memory_count"] != before["durable_memory_count"]
+            or snapshot["journal_experience_count"] != before["journal_experience_count"] + 1
+        ):
             raise RuntimeError(f"Unexpected evidence counts: {snapshot}")
 
         print("MCP continuity smoke test passed")
