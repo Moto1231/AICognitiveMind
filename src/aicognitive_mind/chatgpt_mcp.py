@@ -28,6 +28,7 @@ from aicognitive_mind.domain import DiagnosticObservation
 from aicognitive_mind.github_capability import GitHubCapability
 from aicognitive_mind.host_context import HostWorkingContext
 from aicognitive_mind.host_runtime import HostRuntime, RuntimeRecords
+from aicognitive_mind.interaction_origin import UNVERIFIED_MCP, mcp_state_update
 from aicognitive_mind.journal_review import JournalReviewRunner
 from aicognitive_mind.mcp_events import STATE_KEY, event_owner, register_message_events
 from aicognitive_mind.mcp_registry import MCPServerRegistry
@@ -971,7 +972,9 @@ def build_chatgpt_mcp(
                 state = request_state(ctx)
                 context_json = host_working_context.model_dump(mode="json")
             with timer.stage("service"):
-                result = await state.mind_service.begin_interaction(user_message, context_json)
+                result = await state.mind_service.begin_interaction(
+                    user_message, context_json, source=UNVERIFIED_MCP,
+                )
             interaction_id = str(result["idempotency_key"])
             hosts = HostRuntime(state.storage.mind, state.mind_service)
             with timer.stage("body_queue"):
@@ -999,6 +1002,7 @@ def build_chatgpt_mcp(
                     {
                         "request": {
                             "user_message": user_message,
+                            "input_source": UNVERIFIED_MCP,
                             "host_working_context": context_json,
                         },
                         "response": {**result, "host_working_context": context_json},
@@ -1068,6 +1072,7 @@ def build_chatgpt_mcp(
                 context_json = host_working_context.model_dump(mode="json")
                 request_payload = {
                     "user_message": user_message,
+                    "input_source": UNVERIFIED_MCP,
                     "response_text": response_text,
                     "host_working_context": context_json,
                     "idempotency_key": idempotency_key,
@@ -1089,6 +1094,7 @@ def build_chatgpt_mcp(
                         current_evidence=tuple(current_evidence or ()),
                         idempotency_key=idempotency_key,
                         host_working_context=context_json,
+                        source=UNVERIFIED_MCP,
                     )
             except Exception as exc:
                 with timer.stage("trace_error"):
@@ -1143,10 +1149,16 @@ def build_chatgpt_mcp(
         """Apply a grounded state event and persist the resulting ledger revision.
 
         updates accepts values={field: value or {value, source, status, note}} and
-        invalidate=[field, ...]. Only event-affected answers are invalidated.
+        invalidate=[field, ...]. Only operational fields can be updated through this connection;
+        the connection does not verify speaker or presence. The source argument is legacy.
         """
-        return await request_state(ctx).mind_service.update_current_state(
-            event=event, updates=updates, source=source,
+        service = request_state(ctx).mind_service
+        permitted = mcp_state_update(event, updates)
+        if permitted is None:
+            return await service.read_current_state()
+        event, updates = permitted
+        return await service.update_current_state(
+            event=event, updates=updates, source=UNVERIFIED_MCP,
         )
 
 

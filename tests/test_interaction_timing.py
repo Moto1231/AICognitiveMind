@@ -59,7 +59,7 @@ class InteractionTimingTests(unittest.IsolatedAsyncioTestCase):
     async def test_begin_attributes_queue_host_and_trace_delays_outside_service(self):
         snapshot = [{"message": self.secret, "priority": 0}]
 
-        async def begin(*args):
+        async def begin(*args, **kwargs):
             self.clock += 2
             return {"status": "ready_to_reason", "idempotency_key": self.secret}
 
@@ -247,6 +247,7 @@ class InteractionTimingTests(unittest.IsolatedAsyncioTestCase):
             user_message=self.secret, response_text=self.secret,
             proposed_memories=(), current_evidence=(), idempotency_key=self.secret,
             host_working_context=HostWorkingContext(summary=self.secret).model_dump(mode="json"),
+            source="unverified_mcp",
         )
         self.assertEqual(diagnostics.record.await_count, 2)
         log = "\n".join(logs.output)

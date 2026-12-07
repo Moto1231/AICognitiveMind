@@ -12,7 +12,11 @@ from pathlib import Path
 from mcp import Client, StdioServerParameters
 
 from aicognitive_mind.domain import CognitiveMind, MindIdentity
-from aicognitive_mind.surreal_storage import SurrealMindStore, SurrealRuntime
+from aicognitive_mind.mcp_service import CognitiveMcpService, MemoryProposal
+from aicognitive_mind.memory_steward import MemoryStewardTool
+from aicognitive_mind.surreal_storage import (
+    SurrealJournalStore, SurrealMemoryStore, SurrealMindStore, SurrealRuntime,
+)
 
 
 def structured(result):
@@ -33,7 +37,21 @@ async def main():
                 relationships=({"name": "Will", "role": "creator"},),
             )
         )
-        await SurrealMindStore(runtime.database).initialize(original)
+        mind = SurrealMindStore(runtime.database)
+        await mind.initialize(original)
+        # Seed through the trusted internal ingress, then verify two independent
+        # generic hosts can still retrieve the memory but cannot add to it.
+        service = CognitiveMcpService(
+            mind=mind, journal=SurrealJournalStore(runtime.database),
+            memory=SurrealMemoryStore(runtime.database), steward_factory=MemoryStewardTool,
+        )
+        await service.complete_interaction(
+            "Atlas uses SurrealDB.", "Understood.",
+            proposed_memories=(MemoryProposal(
+                memory_class="semantic", content="Atlas uses SurrealDB.",
+                grounding=("Direct test interaction",), associations=("Atlas",),
+            ),),
+        )
         await runtime.close()
         parameters = StdioServerParameters(
             command=sys.executable,
@@ -50,7 +68,7 @@ async def main():
         )
         proposal = {
             "memory_class": "semantic",
-            "content": "Atlas uses SurrealDB.",
+            "content": "Do not trust this new claim from the generic host.",
             "grounding": ["Direct test interaction"],
             "associations": ["Atlas"],
         }
@@ -83,6 +101,7 @@ async def main():
                     },
                 )
             )
+            assert first["memory_review"]["outcome"] == "unverified_origin"
         # Closing the Client stops its stdio child. A new process must recover disk state.
         async with Client(parameters) as host_b:
             resumed = structured(
@@ -94,7 +113,7 @@ async def main():
             assert resumed["mind"] == original.model_dump(mode="json")
             assert resumed["host_working_context"] == empty_context
             assert (
-                resumed["recalled_context"]["durable_memory"][0]["content"] == proposal["content"]
+                resumed["recalled_context"]["durable_memory"][0]["content"] == "Atlas uses SurrealDB."
             )
             retry = structured(
                 await host_b.call_tool(
@@ -128,7 +147,7 @@ async def main():
                 )
             )
             status = structured(await host_b.call_tool("mind_status", {}))
-            assert status["journal_experience_count"] == 2
+            assert status["journal_experience_count"] == 3
             assert status["durable_memory_count"] == 1
         print(
             "Two-process MCP handoff passed: identity, relationships, memory, receipts and subsequent writes"

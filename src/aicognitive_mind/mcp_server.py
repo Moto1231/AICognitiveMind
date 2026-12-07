@@ -25,6 +25,7 @@ from aicognitive_mind.github_capability import GitHubCapability
 from aicognitive_mind.governance_steward import GovernanceStewardTool, naming_is_eligible
 from aicognitive_mind.host_context import HostWorkingContext
 from aicognitive_mind.host_runtime import HostRuntime, RuntimeRecords
+from aicognitive_mind.interaction_origin import UNVERIFIED_MCP, mcp_state_update
 from aicognitive_mind.mcp_service import (
     BeliefReframeProposal,
     BeliefTransitionProposal,
@@ -441,6 +442,7 @@ async def begin_interaction(
     result = await ctx.request_context.lifespan_context.mind_service.begin_interaction(
         user_message,
         host_working_context.model_dump(mode="json"),
+        source=UNVERIFIED_MCP,
     )
     return {
         **result,
@@ -493,6 +495,7 @@ async def complete_interaction(
         belief_reframes=tuple(belief_reframes or ()),
         idempotency_key=idempotency_key,
         host_working_context=host_working_context.model_dump(mode="json"),
+        source=UNVERIFIED_MCP,
     )
     after_naming = await service.naming_status()
     if await notify_naming_eligibility_change(ctx, before_naming, after_naming):
@@ -529,14 +532,16 @@ async def update_current_state(
     """Record a state-changing event. The ledger invalidates only affected answers; supply grounded replacement values when available.
 
     updates may contain values={field: value or {value, source, status, note}} and invalidate=[field, ...].
-    Supported fields are identity, foundations, behaviors, skills, locality, interlocutor, presence,
-    active_topic, active_task, decisions_and_open_questions, connection_status, capabilities,
-    pending_work, and current_scene. Unknown is preferable to an invented answer.
+    Only operational fields can be updated through this connection; the connection does not
+    verify speaker or presence. The source argument is legacy.
     """
-    return await ctx.request_context.lifespan_context.mind_service.update_current_state(
-        event=event,
-        updates=updates,
-        source=source,
+    service = request_state(ctx).mind_service
+    permitted = mcp_state_update(event, updates)
+    if permitted is None:
+        return await service.read_current_state()
+    event, updates = permitted
+    return await service.update_current_state(
+        event=event, updates=updates, source=UNVERIFIED_MCP,
     )
 
 

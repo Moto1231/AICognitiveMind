@@ -14,6 +14,7 @@ from aicognitive_mind.domain import (
     MemoryArtifact,
     MemoryClass,
 )
+from aicognitive_mind.interaction_origin import unverified_interaction
 from aicognitive_mind.storage import JournalStore, MemoryStore
 
 
@@ -2658,7 +2659,16 @@ def _experience_evidence_references(
 
 
 def _experience_excerpt(entry: JournalEntry) -> str:
-    text = _as_text(entry.experience)
+    experience = entry.experience
+    if unverified_interaction(experience):
+        # The raw audit entry is immutable; omit its old client attribution
+        # and ledger snapshot from the evidence we present as recall.
+        text = "Unverified MCP exchange; not evidence of human speech: " + _as_text({
+            "input": (experience.get("input") or {}).get("content"),
+            "expression": (experience.get("expression") or {}).get("content"),
+        })
+    else:
+        text = _as_text(experience)
     return text if len(text) <= 280 else f"{text[:277]}..."
 
 

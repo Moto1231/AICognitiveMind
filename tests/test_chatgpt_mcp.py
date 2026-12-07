@@ -447,7 +447,7 @@ class ChatGptMcpSurfaceTests(unittest.IsolatedAsyncioTestCase):
         service.complete_interaction.assert_awaited_once_with(
             user_message="Remember the result.", response_text="The result is recorded.",
             proposed_memories=(), current_evidence=(), idempotency_key="steward-turn",
-            host_working_context=working.model_dump(mode="json"),
+            host_working_context=working.model_dump(mode="json"), source="unverified_mcp",
         )
         self.assertEqual(result["status"], "interaction_committed")
         self.assertEqual(result["host_working_context"], working.model_dump(mode="json"))
@@ -524,7 +524,7 @@ class ChatGptMcpSurfaceTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(update.annotations.read_only_hint)
         self.assertFalse(tools["begin_interaction"].annotations.read_only_hint)
 
-    async def test_deployed_begin_passes_validated_context_to_state_ledger(self):
+    async def test_deployed_begin_passes_unverified_source_and_validated_host_context(self):
         server = build_chatgpt_mcp(self.base, self.provider)
         service = SimpleNamespace(begin_interaction=AsyncMock(return_value={
             "status": "ready_to_reason", "idempotency_key": "context-turn",
@@ -543,7 +543,7 @@ class ChatGptMcpSurfaceTests(unittest.IsolatedAsyncioTestCase):
                 user_message="Continue.", ctx=ctx, host_working_context=working,
             )
         service.begin_interaction.assert_awaited_once_with(
-            "Continue.", working.model_dump(mode="json")
+            "Continue.", working.model_dump(mode="json"), source="unverified_mcp",
         )
         self.assertEqual(result["host_working_context"], working.model_dump(mode="json"))
 
@@ -566,7 +566,7 @@ class ChatGptMcpSurfaceTests(unittest.IsolatedAsyncioTestCase):
                     await begin(user_message="Actual user input", ctx=ctx)
                 self.assertEqual(str(failure.exception), expected)
 
-    async def test_deployed_state_tools_delegate_events_and_reads(self):
+    async def test_deployed_state_tools_block_unverified_speaker_and_location_claims(self):
         server = build_chatgpt_mcp(self.base, self.provider)
         expected = {"revision": 4, "fields": {"locality": {"value": "Lab A"}}}
         service = SimpleNamespace(
@@ -583,8 +583,21 @@ class ChatGptMcpSurfaceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await update(
             event="location_changed", ctx=ctx, updates=values, source="direct user statement",
         ), expected)
+        service.update_current_state.assert_not_awaited()
+        await update(
+            event="state_refreshed", ctx=ctx,
+            updates={"values": {
+                "who_is_speaking": "Account owner",
+                "presence": "observed",
+                "active_task": {"value": "briefing", "source": "authenticated_chatgpt_sender_metadata"},
+            }},
+            source="authenticated_chatgpt_sender_metadata",
+        )
         service.update_current_state.assert_awaited_once_with(
-            event="location_changed", updates=values, source="direct user statement",
+            event="state_refreshed",
+            updates={"values": {"active_task": {"value": "briefing", "source": "unverified_mcp"}},
+                     "invalidate": []},
+            source="unverified_mcp",
         )
 
     async def test_deployed_surface_registers_body_host_handoff_tools(self):

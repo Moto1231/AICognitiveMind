@@ -386,7 +386,8 @@ class AuthenticatedMcpRoutingTests(unittest.IsolatedAsyncioTestCase):
             completed = await self.complete(account, begun["idempotency_key"], marker)
             self.assertEqual(completed["status"], "interaction_committed")
             after = await self.invoke("mind_status", account)
-            self.assertEqual(after["durable_memory_count"], 1)
+            self.assertEqual(after["durable_memory_count"], 0)
+            self.assertEqual(completed["memory_review"]["outcome"], "unverified_origin")
             self.assertEqual(after["journal_experience_count"], 1)
         self.assertIsNone(await self.storage.mind.load())
         self.assertEqual(await self.storage.memory.read(), [])
@@ -492,7 +493,10 @@ class AuthenticatedMcpRoutingTests(unittest.IsolatedAsyncioTestCase):
         ):
             tenant = scope_storage(self.storage, account.mind_id)
             self.assertEqual((await self.invoke("mind_status", account))["journal_experience_count"], 1)
-            content = " ".join(item.content for item in await tenant.memory.read())
+            self.assertEqual(await tenant.memory.read(), [])
+            (entry,) = await tenant.journal.read()
+            self.assertEqual(entry.experience["interaction_speaker"], {"status": "unknown"})
+            content = entry.experience["input"]["content"]
             self.assertIn(marker, content)
             self.assertNotIn(other, content)
             trace = await self.invoke("interaction_trace", account, interaction_id="same-turn")
@@ -504,13 +508,14 @@ class AuthenticatedMcpRoutingTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_current_state_and_trace_cannot_cross_account_boundary(self):
         await self.invoke(
-            "update_current_state", self.alpha, event="location_changed",
-            updates={"values": {"locality": "Synthetic Alpha Lab"}}, source="synthetic test",
+            "update_current_state", self.alpha, event="task_changed",
+            updates={"values": {"active_task": "Synthetic Alpha Task"}}, source="synthetic test",
         )
         alpha = await self.invoke("read_current_state", self.alpha)
         beta = await self.invoke("read_current_state", self.beta)
-        self.assertEqual(alpha["fields"]["locality"]["value"], "Synthetic Alpha Lab")
-        self.assertNotEqual(beta["fields"]["locality"]["value"], "Synthetic Alpha Lab")
+        self.assertEqual(alpha["fields"]["active_task"]["value"], "Synthetic Alpha Task")
+        self.assertEqual(alpha["fields"]["active_task"]["source"], "unverified_mcp")
+        self.assertNotEqual(beta["fields"]["active_task"]["value"], "Synthetic Alpha Task")
         await self.complete(self.alpha, "only-alpha", "Alpha")
         self.assertGreater((await self.invoke(
             "interaction_trace", self.alpha, interaction_id="only-alpha"
