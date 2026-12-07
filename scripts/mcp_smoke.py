@@ -65,7 +65,7 @@ async def main() -> None:
             "complete_interaction",
             {
                 "user_message": "My birthday is February 7. Remember that.",
-                "response_text": "I'll remember that your birthday is February 7.",
+                "response_text": "I can journal that without confirming its author.",
                 "host_working_context": first["host_working_context"],
                 "idempotency_key": first["idempotency_key"],
                 "proposed_memories": [
@@ -79,28 +79,20 @@ async def main() -> None:
             },
         )
         completion = structured(completed, "complete_interaction")
-        decisions = completion["memory_decisions"]
-        if not decisions or not decisions[0]["accepted"]:
-            raise RuntimeError(f"Memory was not accepted: {completed}")
-
-        later = await client.call_tool(
-            "begin_interaction",
-            {
-                "user_message": "When is Will's birthday?",
-                "host_working_context": completion["host_working_context"],
-            },
-        )
-        recalled = structured(later, "begin_interaction")["recalled_context"]["durable_memory"]
-        if not any(item["content"] == "Will's birthday is February 7." for item in recalled):
-            raise RuntimeError(f"Birthday memory not recalled: {later}")
+        if (
+            completion["status"] != "interaction_committed"
+            or completion["memory_decisions"]
+            or completion["memory_review"]["outcome"] != "unverified_origin"
+        ):
+            raise RuntimeError(f"Unverified turn was not journaled safely: {completed}")
 
         status = await client.call_tool("mind_status", {})
-        if structured(status, "mind_status")["durable_memory_count"] != 1:
-            raise RuntimeError(f"Unexpected memory count: {status}")
+        snapshot = structured(status, "mind_status")
+        if snapshot["durable_memory_count"] or snapshot["journal_experience_count"] != 1:
+            raise RuntimeError(f"Unexpected evidence counts: {snapshot}")
 
         print("MCP continuity smoke test passed")
         print("Tools:", ", ".join(sorted(names)))
-        print("Recalled:", recalled[0]["content"])
 
 
 if __name__ == "__main__":

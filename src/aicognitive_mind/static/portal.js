@@ -2322,13 +2322,23 @@ function formatResearchEvidence(observations) {
   }).join("\n\n");
 }
 
+function journalInputLabel(experience) {
+  const source = experience.input?.source;
+  const trace = experience.interaction_trace_id;
+  const legacyMcp = source === "human" &&
+    experience.reasoning_runtime?.source === "connected_mcp_host" &&
+    typeof trace === "string" && trace.length > 0 && !trace.startsWith("body:");
+  if (source === "unverified_mcp" || legacyMcp) return "MCP Input (Unverified)";
+  return source === "human" ? "Human Input" : "Input";
+}
+
 function renderJournalDetail(entry) {
   el.journalStructuredDetail.innerHTML = "";
   const experience = entry.experience || {};
 
   if (entry.kind === "interaction") {
     el.journalStructuredDetail.append(
-      addJournalBlock("Human Input", experience.input?.content || ""),
+      addJournalBlock(journalInputLabel(experience), experience.input?.content || ""),
       addJournalBlock("Conscious Response", experience.expression?.content || ""),
     );
     return;

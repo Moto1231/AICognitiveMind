@@ -20,6 +20,7 @@ from aicognitive_mind.domain import (
     JournalKind,
     MemoryClass,
 )
+from aicognitive_mind.interaction_origin import unverified_interaction
 from aicognitive_mind.storage import JournalStore, MemoryStore
 
 
@@ -232,6 +233,8 @@ def _recurring_journal_signals(
 
 def _journal_text(entry: JournalEntry) -> str:
     experience = entry.experience
+    if unverified_interaction(experience):
+        return ""
     parts = [
         experience.get("input", {}).get("content", ""),
         experience.get("expression", {}).get("content", ""),

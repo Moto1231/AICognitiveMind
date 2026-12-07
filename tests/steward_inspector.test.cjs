@@ -58,3 +58,20 @@ test("Steward details load once under admin and show recorded directions", async
   await button.listeners.click();
   assert.match(copied, /record-123.*Use only the recorded trace/);
 });
+
+test("Journal labels unverified MCP inputs without mislabeling Body inputs", () => {
+  const context = vm.createContext({});
+  vm.runInContext(source.slice(source.indexOf("function journalInputLabel("),
+                               source.indexOf("function renderJournalDetail(")), context);
+  const experience = {
+    input: {source: "human"},
+    reasoning_runtime: {source: "connected_mcp_host"},
+    interaction_trace_id: "older-mcp-request",
+    interaction_speaker: {name: "Account Owner", status: "confirmed"},
+  };
+  assert.equal(context.journalInputLabel(experience), "MCP Input (Unverified)");
+  experience.interaction_trace_id = "body:older-body-request";
+  assert.equal(context.journalInputLabel(experience), "Human Input");
+  experience.input.source = "unverified_mcp";
+  assert.equal(context.journalInputLabel(experience), "MCP Input (Unverified)");
+});

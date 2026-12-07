@@ -20,7 +20,7 @@ from aicognitive_mind.memory_steward import (
     SemanticScope,
     TensionInvestigationFinding,
 )
-from aicognitive_mind.domain import MemoryClass
+from aicognitive_mind.domain import JournalKind, MemoryClass
 from aicognitive_mind.continuity_settings import ContinuitySettingsRegistry
 from aicognitive_mind.storage import (
     InMemoryJournalStore,
@@ -45,6 +45,72 @@ class CognitiveMcpServiceTests(unittest.IsolatedAsyncioTestCase):
             "Genesis",
             ("Understanding before Recommending", "Preserve continuity of identity"),
         )
+
+    async def test_unverified_mcp_journals_without_human_attribution_or_learning(self) -> None:
+        previous = {
+            "active_speaker": "body-speaker",
+            "participants": [{
+                "participant_id": "body-speaker", "name": "Body Speaker",
+                "identity_status": "confirmed", "grounding": ["Body evidence"],
+            }],
+        }
+        await self.service.begin_interaction("This is a human Body turn.", previous)
+        before = await self.service.read_current_state()
+        memory_before = await self.memory.read()
+        claimed = {
+            "active_speaker": "account",
+            "summary": "Account Owner requested a briefing.",
+            "participants": [{
+                "participant_id": "account", "name": "Account Owner",
+                "identity_status": "confirmed",
+                "grounding": ["Authenticated ChatGPT sender metadata"],
+            }],
+        }
+        begun = await self.service.begin_interaction(
+            "Give me a morning brief.", claimed, source="unverified_mcp",
+        )
+        assert begun["input_source"] == "unverified_mcp"
+        assert await self.service.read_current_state() == before
+        kwargs = dict(
+            idempotency_key=begun["idempotency_key"], source="unverified_mcp",
+            host_working_context=claimed,
+            proposed_memories=(MemoryProposal(
+                memory_class=MemoryClass.SEMANTIC,
+                content="Account Owner wants a morning brief.",
+                associations=("morning brief",), grounding=("Give me a morning brief.",),
+            ),),
+        )
+        committed = await self.service.complete_interaction(
+            "Give me a morning brief.", "Today's briefing.", **kwargs,
+        )
+        replay = await self.service.complete_interaction(
+            "Give me a morning brief.", "Today's briefing.", **kwargs,
+        )
+        assert committed["occurred_at"] == replay["occurred_at"]
+        assert committed["memory_review"]["outcome"] == "unverified_origin"
+        assert committed["presentation"]["allowed"]
+        entries = [entry for entry in await self.journal.read()
+                   if entry.kind == JournalKind.INTERACTION]
+        assert len(entries) == 1
+        entry = entries[0]
+        assert entry.experience["input"]["source"] == "unverified_mcp"
+        assert entry.experience["interaction_speaker"] == {"status": "unknown"}
+        assert entry.experience["expression"]["content"] == "Today's briefing."
+        assert await self.memory.read() == memory_before
+        assert await self.service.read_current_state() == before
+        assert await self.service.review_journal_entry(
+            "memory_review", entry, idempotency_key="review",
+        ) == {}
+
+        # A real internal Body call still takes the existing human path.
+        await self.service.complete_interaction(
+            "This is a human Body turn.", "Understood.", idempotency_key="body:real",
+            host_working_context=previous,
+        )
+        body = [entry for entry in await self.journal.read()
+                if entry.experience.get("interaction_trace_id") == "body:real"][0]
+        assert body.experience["input"]["source"] == "human"
+        assert body.experience["interaction_speaker"]["name"] == "Body Speaker"
 
     async def test_begin_interaction_supplies_host_operating_contract(self) -> None:
         begun = await self.service.begin_interaction("Make it so.")
