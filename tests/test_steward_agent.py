@@ -31,7 +31,7 @@ from aicognitive_mind.steward_agent import (
     StewardAssessmentExhausted,
     StewardAssessmentTimeout,
     StewardProtocolError,
-    _recover_save_source_labels,
+    _recover_save_decision,
     inline_action_schema,
     steward_action_tools,
 )
@@ -798,6 +798,32 @@ class StewardAgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual({step["source"] for step in brief["search_trace"]}, {"memory"})
         self.assertEqual(await SurrealMemoryStore(storage.runtime.database, "unrelated").read(), [])
 
+    async def test_save_ignores_stray_comment_without_weakening_validation(self):
+        for invalid in (False, True):
+            with self.subTest(invalid=invalid):
+                decision = {
+                    **self.learning(),
+                    "_comment": "This text is not part of the Save decision.",
+                }
+                if invalid:
+                    decision["memories"][0]["support"][0]["quote"] = "Unsupported claim"
+                model = NativeScriptedModel(decision, decision)
+                service, _, memory = await self.service(model)
+                if invalid:
+                    with self.assertRaises(StewardProtocolError):
+                        await service.complete_interaction("Atlas uses SurrealDB.", "Understood.")
+                    self.assertEqual(await memory.read(), [])
+                else:
+                    result = await service.complete_interaction(
+                        "Atlas uses SurrealDB.", "Understood.",
+                    )
+                    self.assertEqual(
+                        result["memory_decisions"][0]["destination"], "durable_memory",
+                    )
+                    self.assertEqual(len(model.calls), 1)
+                    saved, = await memory.read()
+                    self.assertNotIn("This text", saved.content)
+
     def test_save_label_recovery_does_not_guess_provenance(self):
         quote = "Atlas uses SurrealDB."
         raw = json.dumps(self.learning(support=[{
@@ -812,8 +838,10 @@ class StewardAgentTests(unittest.IsolatedAsyncioTestCase):
         )
         for context in cases:
             with self.subTest(context=context):
-                self.assertEqual(_recover_save_source_labels(raw, context), raw)
-        recovered = json.loads(_recover_save_source_labels(raw, {"current_evidence": evidence}))
+                self.assertEqual(_recover_save_decision(raw, context, repair_labels=True), raw)
+        recovered = json.loads(_recover_save_decision(
+            raw, {"current_evidence": evidence}, repair_labels=True,
+        ))
         self.assertEqual(recovered["memories"][0]["support"], [{
             "source": "current_evidence", "quote": quote,
         }])

@@ -133,11 +133,20 @@ Context may help interpret a decision; it cannot serve as a support source.
 """
 
 
-def _recover_save_source_labels(raw: str, context: dict[str, Any]) -> str:
-    """Recover a bad label only when the exact quote identifies one factual source."""
+def _recover_save_decision(
+    raw: str, context: dict[str, Any], *, repair_labels: bool,
+) -> str:
+    """Discard a known stray comment and repair only provably grounded labels."""
     decision = json.loads(raw)
     if not isinstance(decision, dict) or decision.get("action") != "finish":
         return raw
+    # This field appeared in live Save tool results despite not being in the
+    # schema. It cannot set any state, justify a memory, or authorize an action.
+    changed = isinstance(decision.get("_comment"), str)
+    if changed:
+        decision.pop("_comment")
+    if not repair_labels:
+        return json.dumps(decision) if changed else raw
     user = context.get("user_message", "")
     evidence = [
         text
@@ -145,7 +154,6 @@ def _recover_save_source_labels(raw: str, context: dict[str, Any]) -> str:
         for text in (item["response"], *(a["relevant_content"] for a in item["articles"]))
     ]
     response = context.get("response_text", "")
-    changed = False
     for candidate in decision.get("memories", ()):
         if not isinstance(candidate, dict):
             continue
@@ -486,12 +494,14 @@ class ModelMemorySteward(MemoryStewardTool):
                         try:
                             step = round_adapter.validate_json(response)
                         except ValidationError:
-                            if phase != "review" or not review_repair_used:
+                            if phase != "review":
                                 raise
-                            # The model already had its bounded repair chance. Keep its
-                            # decision and quote intact; repair only an unambiguous label.
+                            # Keep the decision intact. Attempt label repair only after
+                            # the model used its existing bounded correction opportunity.
                             try:
-                                recovered = _recover_save_source_labels(response, context)
+                                recovered = _recover_save_decision(
+                                    response, context, repair_labels=review_repair_used,
+                                )
                             except (ValueError, TypeError, KeyError):
                                 recovered = response
                             if recovered == response:
