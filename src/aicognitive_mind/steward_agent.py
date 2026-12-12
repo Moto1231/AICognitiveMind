@@ -126,7 +126,45 @@ Do not emit placeholder support items. Every support item must quote nonempty,
 verbatim text from its named source. One valid quote is enough when it establishes
 the memory. If current_evidence is empty, do not cite it. Use only reference IDs
 returned by search; if none are needed, omit references or use an empty array.
+Working context, the current-state ledger and a journal entry are not evidence
+that a memory already exists in the durable store. Before calling grounded,
+durable learning a duplicate, confirm it with a search of the memory store.
+Context may help interpret a decision; it cannot serve as a support source.
 """
+
+
+def _recover_save_source_labels(raw: str, context: dict[str, Any]) -> str:
+    """Recover a bad label only when the exact quote identifies one factual source."""
+    decision = json.loads(raw)
+    if not isinstance(decision, dict) or decision.get("action") != "finish":
+        return raw
+    user = context.get("user_message", "")
+    evidence = [
+        text
+        for item in context.get("current_evidence", ())
+        for text in (item["response"], *(a["relevant_content"] for a in item["articles"]))
+    ]
+    response = context.get("response_text", "")
+    changed = False
+    for candidate in decision.get("memories", ()):
+        if not isinstance(candidate, dict):
+            continue
+        for support in candidate.get("support", ()):
+            if not isinstance(support, dict):
+                continue
+            source, quote = support.get("source"), support.get("quote")
+            # A missing label, empty quote, or valid-but-mismatched label is still an error.
+            if (not isinstance(source, str) or not source.strip()
+                    or source in ("user_message", "current_evidence", "response_text")
+                    or not isinstance(quote, str) or not quote.strip()):
+                continue
+            in_user = quote in user
+            in_evidence = any(quote in text for text in evidence)
+            if in_user == in_evidence or quote in response:
+                continue
+            support["source"] = "user_message" if in_user else "current_evidence"
+            changed = True
+    return json.dumps(decision) if changed else raw
 
 
 class RecallFinish(Step):
@@ -445,7 +483,20 @@ class ModelMemorySteward(MemoryStewardTool):
                         response = raw.strip()
                         if response.startswith("```") and response.endswith("```"):
                             response = response.split("\n", 1)[-1].rsplit("```", 1)[0].strip()
-                        step = round_adapter.validate_json(response)
+                        try:
+                            step = round_adapter.validate_json(response)
+                        except ValidationError:
+                            if phase != "review" or not review_repair_used:
+                                raise
+                            # The model already had its bounded repair chance. Keep its
+                            # decision and quote intact; repair only an unambiguous label.
+                            try:
+                                recovered = _recover_save_source_labels(response, context)
+                            except (ValueError, TypeError, KeyError):
+                                recovered = response
+                            if recovered == response:
+                                raise
+                            step = round_adapter.validate_json(recovered)
                         if isinstance(step, Search):
                             self._validate_search(step, phase)
                         elif validate_finish is not None:

@@ -31,6 +31,7 @@ from aicognitive_mind.steward_agent import (
     StewardAssessmentExhausted,
     StewardAssessmentTimeout,
     StewardProtocolError,
+    _recover_save_source_labels,
     inline_action_schema,
     steward_action_tools,
 )
@@ -797,6 +798,80 @@ class StewardAgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual({step["source"] for step in brief["search_trace"]}, {"memory"})
         self.assertEqual(await SurrealMemoryStore(storage.runtime.database, "unrelated").read(), [])
 
+    def test_save_label_recovery_does_not_guess_provenance(self):
+        quote = "Atlas uses SurrealDB."
+        raw = json.dumps(self.learning(support=[{
+            "source": "host_working_context", "quote": quote,
+        }]))
+        evidence = [{"response": quote, "articles": []}]
+        cases = (
+            {"host_working_context": {"summary": quote}},
+            {"user_message": quote, "current_evidence": evidence},
+            {"response_text": quote},
+            {"user_message": quote, "response_text": quote},
+        )
+        for context in cases:
+            with self.subTest(context=context):
+                self.assertEqual(_recover_save_source_labels(raw, context), raw)
+        recovered = json.loads(_recover_save_source_labels(raw, {"current_evidence": evidence}))
+        self.assertEqual(recovered["memories"][0]["support"], [{
+            "source": "current_evidence", "quote": quote,
+        }])
+
+    async def test_repeated_save_label_error_with_exact_grounding_is_recalled_fresh(self):
+        storage = await create_storage(Settings(
+            storage_provider="surreal", surrealdb_uri="mem://",
+            surrealdb_namespace="save_label_repair", surrealdb_database="test",
+            axiom_mind_id="synthetic_atlas",
+        ))
+        self.addAsyncCleanup(storage.runtime.close)
+        memory = storage.memory
+        service = CognitiveMcpService(storage.mind, storage.journal, memory)
+        await service.initialize("Axiom")
+        records = await self.configured_steward_pool(service, count=2)
+        decision = "Atlas uses SurrealDB."
+        invalid = self.learning(support=[
+            {"source": "host_working_context", "quote": decision},
+        ])
+        calls = []
+
+        def handle(request):
+            body = json.loads(request.content)
+            calls.append((request.url.host, body))
+            if request.url.host != "provider-0.example":
+                return httpx.Response(402)
+            action = [SKIP, invalid, invalid, SEARCH, BRIEF][len(calls) - 1]
+            return httpx.Response(200, json={"choices": [{"message": native_message(action)}]})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+            dispatcher = TaskModelDispatcher(records, client=client)
+            service._steward_runtime = dispatcher
+            begun = await service.begin_interaction(decision, {})
+            completed = await service.complete_interaction(
+                decision, "Understood.", idempotency_key=begun["idempotency_key"],
+                host_working_context={},
+            )
+            fresh = CognitiveMcpService(storage.mind, storage.journal, memory)
+            fresh._steward_runtime = dispatcher
+            recalled = await fresh.begin_interaction("What database did we choose for Atlas?", {})
+
+        self.assertEqual([host for host, _ in calls], ["provider-0.example"] * 5)
+        feedback = json.loads(calls[2][1]["messages"][-1]["content"])
+        self.assertIn("finish.memories.0.support.0.source", feedback["validation_error"])
+        self.assertIn("do not relabel unsupported evidence", feedback["correction"])
+        self.assertIn("not evidence", calls[1][1]["messages"][0]["content"])
+        self.assertEqual(completed["memory_review"]["validation_corrections"], 1)
+        self.assertEqual(completed["memory_decisions"][0]["destination"], "durable_memory")
+        saved, = await memory.read()
+        self.assertEqual(saved.content, decision)
+        self.assertEqual(saved.grounding, ("user_message: Atlas uses SurrealDB.",))
+        brief = recalled["recalled_context"]
+        self.assertEqual(brief["summary"], decision)
+        self.assertEqual(brief["sources"][0]["kind"], "semantic")
+        self.assertEqual(brief["sources"][0]["occurred_at"], saved.formed_at.isoformat())
+        self.assertEqual({step["source"] for step in brief["search_trace"]}, {"memory"})
+        self.assertEqual(await SurrealMemoryStore(storage.runtime.database, "unrelated").read(), [])
+
     async def test_repeated_blank_support_cannot_write_partial_memory(self):
         service, _, memory = await self.service(None)
         records = await self.configured_steward_pool(service, count=2)
@@ -821,7 +896,7 @@ class StewardAgentTests(unittest.IsolatedAsyncioTestCase):
         invalid = self.learning()
         invalid["memories"].append(self.learning(
             content="Atlas uses SurrealDB.",
-            support=[{"source": "research", "quote": "Atlas uses SurrealDB"}],
+            support=[{"source": "research", "quote": "Atlas uses an unsupported database"}],
         )["memories"][0])
 
         for corrected in (False, True):
