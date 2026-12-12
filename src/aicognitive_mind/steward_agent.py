@@ -126,7 +126,53 @@ Do not emit placeholder support items. Every support item must quote nonempty,
 verbatim text from its named source. One valid quote is enough when it establishes
 the memory. If current_evidence is empty, do not cite it. Use only reference IDs
 returned by search; if none are needed, omit references or use an empty array.
+Working context, the current-state ledger and a journal entry are not evidence
+that a memory already exists in the durable store. Before calling grounded,
+durable learning a duplicate, confirm it with a search of the memory store.
+Context may help interpret a decision; it cannot serve as a support source.
 """
+
+
+def _recover_save_decision(
+    raw: str, context: dict[str, Any], *, repair_labels: bool,
+) -> str:
+    """Discard a known stray comment and repair only provably grounded labels."""
+    decision = json.loads(raw)
+    if not isinstance(decision, dict) or decision.get("action") != "finish":
+        return raw
+    # This field appeared in live Save tool results despite not being in the
+    # schema. It cannot set any state, justify a memory, or authorize an action.
+    changed = isinstance(decision.get("_comment"), str)
+    if changed:
+        decision.pop("_comment")
+    if not repair_labels:
+        return json.dumps(decision) if changed else raw
+    user = context.get("user_message", "")
+    evidence = [
+        text
+        for item in context.get("current_evidence", ())
+        for text in (item["response"], *(a["relevant_content"] for a in item["articles"]))
+    ]
+    response = context.get("response_text", "")
+    for candidate in decision.get("memories", ()):
+        if not isinstance(candidate, dict):
+            continue
+        for support in candidate.get("support", ()):
+            if not isinstance(support, dict):
+                continue
+            source, quote = support.get("source"), support.get("quote")
+            # A missing label, empty quote, or valid-but-mismatched label is still an error.
+            if (not isinstance(source, str) or not source.strip()
+                    or source in ("user_message", "current_evidence", "response_text")
+                    or not isinstance(quote, str) or not quote.strip()):
+                continue
+            in_user = quote in user
+            in_evidence = any(quote in text for text in evidence)
+            if in_user == in_evidence or quote in response:
+                continue
+            support["source"] = "user_message" if in_user else "current_evidence"
+            changed = True
+    return json.dumps(decision) if changed else raw
 
 
 class RecallFinish(Step):
@@ -445,7 +491,22 @@ class ModelMemorySteward(MemoryStewardTool):
                         response = raw.strip()
                         if response.startswith("```") and response.endswith("```"):
                             response = response.split("\n", 1)[-1].rsplit("```", 1)[0].strip()
-                        step = round_adapter.validate_json(response)
+                        try:
+                            step = round_adapter.validate_json(response)
+                        except ValidationError:
+                            if phase != "review":
+                                raise
+                            # Keep the decision intact. Attempt label repair only after
+                            # the model used its existing bounded correction opportunity.
+                            try:
+                                recovered = _recover_save_decision(
+                                    response, context, repair_labels=review_repair_used,
+                                )
+                            except (ValueError, TypeError, KeyError):
+                                recovered = response
+                            if recovered == response:
+                                raise
+                            step = round_adapter.validate_json(recovered)
                         if isinstance(step, Search):
                             self._validate_search(step, phase)
                         elif validate_finish is not None:
